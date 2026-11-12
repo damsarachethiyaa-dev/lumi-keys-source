@@ -496,15 +496,22 @@ class NovaService : InputMethodService() {
 
         init { setWillNotDraw(false) }
 
-        private fun letterAt(x: Float, y: Float): Boolean {
+        /** The letter key under (x, y), or null. */
+        private fun letterAt(x: Float, y: Float): Char? {
             val bodyLoc = IntArray(2); getLocationInWindow(bodyLoc)
-            return charLabels.any { (label, _) ->
-                val key = label.parent as? View ?: return@any false
+            return charLabels.firstOrNull { (label, _) ->
+                val key = label.parent as? View ?: return@firstOrNull false
                 val loc = IntArray(2); key.getLocationInWindow(loc)
                 val l = loc[0] - bodyLoc[0]; val t = loc[1] - bodyLoc[1]
                 x >= l && x < l + key.width && y >= t && y < t + key.height
-            }
+            }?.second
         }
+
+        /** The letter the finger first landed on, so a tap that was mistaken for a glide still types it. */
+        private var downLetter: Char? = null
+        private var downAt = 0L
+        /** One key's width: a glide has to travel further than this before it starts. */
+        private fun pitch() = resources.displayMetrics.widthPixels / (10f + 2 * EDGE)
 
         /** The finger that started the gesture; a glide only ever follows this finger. */
         private var downId = -1
@@ -515,15 +522,17 @@ class NovaService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.x; downY = e.y; gliding = false; multiTouch = false
-                    downId = e.getPointerId(0)
-                    onLetter = glideAllowed() && letterAt(e.x, e.y)
+                    downId = e.getPointerId(0); downAt = e.eventTime
+                    downLetter = letterAt(e.x, e.y)
+                    onLetter = glideAllowed() && downLetter != null
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
                 MotionEvent.ACTION_MOVE -> {
                     val i = e.findPointerIndex(downId)
-                    // Holding for accents keeps the slide for the popup instead.
+                    // Holding for accents keeps the slide for the popup instead. A thumb rolls a little on a fast
+                    // tap, often half a key up or down, so a glide only starts after more than a key's travel.
                     if (i >= 0 && onLetter && !gliding && !multiTouch && altPopup == null && e.pointerCount == 1 &&
-                        kotlin.math.hypot(e.getX(i) - downX, e.getY(i) - downY) > dp(30)) {
+                        kotlin.math.hypot(e.getX(i) - downX, e.getY(i) - downY) > maxOf(dp(30).toFloat(), 1.25f * pitch())) {
                         gliding = true
                         hidePreview(null)
                         path.clear(); path.add(android.graphics.PointF(downX, downY)); path.add(android.graphics.PointF(e.getX(i), e.getY(i)))
@@ -545,9 +554,18 @@ class NovaService : InputMethodService() {
                 }
                 MotionEvent.ACTION_UP -> {
                     gliding = false
-                    val words = decodeGlide(path)
+                    path.add(android.graphics.PointF(e.x, e.y))
+                    var length = 0f
+                    for (k in 1 until path.size) length += kotlin.math.hypot(path[k].x - path[k - 1].x, path[k].y - path[k - 1].y)
+                    // A short or very quick slide was a tap that drifted: type the key it started on.
+                    val tapLike = length < 1.8f * pitch() || (e.eventTime - downAt < 160 && length < 2.6f * pitch())
+                    val words = if (tapLike) emptyList() else decodeGlide(path)
                     path.clear(); trail.reset(); invalidate()
-                    commitGlide(words)
+                    val c = downLetter
+                    if (tapLike && c != null) {
+                        typeChar(currentLabel(c))
+                        if (shift && !caps) { shift = false; refreshCase() }
+                    } else commitGlide(words)
                 }
                 MotionEvent.ACTION_CANCEL -> { gliding = false; path.clear(); trail.reset(); invalidate() }
             }
