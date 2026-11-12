@@ -392,28 +392,55 @@ class NovaService : InputMethodService() {
     // ---- just copied or screenshotted: offered in the suggestion row, like Gboard ----
     private var pendingShot: Recent.Shot? = null
     private var shotThumb: android.graphics.Bitmap? = null
+    /**
+     * Watches for new pictures. Only a new row counts (its id is higher than any seen): loading a thumbnail, or other
+     * apps editing photos, also send change notices, and reacting to those made a loop that kept the phone busy.
+     * Several notices for one screenshot are handled once, a moment later.
+     */
+    private var newestPictureId = -1L
     private val shotObserver = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) {
-            if (!isInputViewShown) return
-            if (Prefs.shots(this@NovaService) && Recent.canReadShots(this@NovaService)) checkShot()
-            // A new picture while screenshots are not set up: offer to turn them on, as Gboard does.
-            else if (!Prefs.shotPromptDone(this@NovaService) && System.currentTimeMillis() - shotPromptAt > 60_000) {
-                shotPromptAt = System.currentTimeMillis(); chipsLive = true; updateStrip()
-            }
+        override fun onChange(selfChange: Boolean) = onChange(selfChange, null)
+        override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
+            val id = uri?.lastPathSegment?.toLongOrNull() ?: return
+            if (id <= newestPictureId) return
+            newestPictureId = id
+            ui.removeCallbacks(onNewPicture); ui.postDelayed(onNewPicture, 700)
         }
     }
+    private val onNewPicture = Runnable {
+        if (!isInputViewShown) return@Runnable
+        if (Prefs.shots(this) && Recent.canReadShots(this)) checkShot()
+        // A new picture while screenshots are not set up: offer to turn them on, as Gboard does.
+        else if (!Prefs.shotPromptDone(this) && System.currentTimeMillis() - shotPromptAt > 60_000) {
+            shotPromptAt = System.currentTimeMillis(); chipsLive = true; updateStrip()
+        }
+    }
+
+    /** Screenshot ids whose thumbnail was already tried, so a failed one is not asked for again and again. */
+    private var thumbTriedFor = -1L
+    private var checking = false
 
     /** Looks for a screenshot from the last two minutes (in the background) and shows it if there is one. */
     private fun checkShot() {
         if (!Prefs.shots(this)) { pendingShot = null; return }
+        if (checking) return
+        checking = true
+        val known = pendingShot?.id
+        val knownThumb = shotThumb
+        val tried = thumbTriedFor
         worker.execute {
             val s = Recent.latestShot(this)
-            val thumb = s?.let { shot ->
-                if (shot.id == pendingShot?.id && shotThumb != null) shotThumb
-                else if (Build.VERSION.SDK_INT >= 29) runCatching { contentResolver.loadThumbnail(shot.uri, android.util.Size(dp(96), dp(96)), null) }.getOrNull()
-                else null
+            val thumb = when {
+                s == null -> null
+                s.id == known -> knownThumb
+                s.id == tried -> null
+                Build.VERSION.SDK_INT >= 29 -> runCatching { contentResolver.loadThumbnail(s.uri, android.util.Size(dp(96), dp(96)), null) }.getOrNull()
+                else -> null
             }
             ui.post {
+                checking = false
+                if (s != null) { thumbTriedFor = s.id; if (s.id > newestPictureId) newestPictureId = s.id }
+                if (s?.id == pendingShot?.id && thumb === shotThumb) return@post   // nothing new: no redraw
                 if (s != null && s.id != pendingShot?.id) chipsLive = true
                 pendingShot = s; shotThumb = thumb; updateStrip()
             }
