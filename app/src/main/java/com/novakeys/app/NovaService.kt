@@ -798,7 +798,7 @@ class NovaService : InputMethodService() {
                         longFired = false
                         lastDownRaw = android.graphics.PointF(e.rawX, e.rawY)
                         buzz(v)
-                        bg.setColor(pressedColor(fill))
+                        glowOn(bg, fill)
                         pressAnim(v, true)
                         preview?.let { showPreview(v, it()) }
                         if (alts != null || hold != null) ui.postDelayed(longRun, 350)
@@ -807,9 +807,9 @@ class NovaService : InputMethodService() {
                         if (longFired) { moveAlts(e.rawX); return@setOnTouchListener true }
                         if (e.x < -v.width || e.y < -v.height || e.x > 2 * v.width || e.y > 2 * v.height) ui.removeCallbacks(longRun)
                     }
-                    MotionEvent.ACTION_CANCEL -> { ui.removeCallbacks(longRun); bg.setColor(fill); pressAnim(v, false); hidePreview(v); closeAlts(false) }
+                    MotionEvent.ACTION_CANCEL -> { ui.removeCallbacks(longRun); glowOff(bg, fill); pressAnim(v, false); hidePreview(v); closeAlts(false) }
                     MotionEvent.ACTION_UP -> {
-                        ui.removeCallbacks(longRun); bg.setColor(fill); pressAnim(v, false); hidePreview(v)
+                        ui.removeCallbacks(longRun); glowOff(bg, fill); pressAnim(v, false); hidePreview(v)
                         if (longFired) { closeAlts(true); Haptics.keyRelease(this@NovaService, v) } else tap()
                     }
                 }
@@ -829,7 +829,7 @@ class NovaService : InputMethodService() {
         k.setOnClickListener(null)
         k.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { startX = e.x; lastX = e.x; moved = false; buzz(v); bg.setColor(pressedColor(t.key)); pressAnim(v, true, 0.96f) }
+                MotionEvent.ACTION_DOWN -> { startX = e.x; lastX = e.x; moved = false; buzz(v); glowOn(bg, t.key); pressAnim(v, true, 0.96f) }
                 MotionEvent.ACTION_MOVE -> {
                     if (abs(e.x - startX) > dp(14)) moved = true
                     if (moved && abs(e.x - lastX) >= dp(12)) {
@@ -838,8 +838,8 @@ class NovaService : InputMethodService() {
                         buzz(v)
                     }
                 }
-                MotionEvent.ACTION_UP -> { bg.setColor(t.key); pressAnim(v, false); if (!moved) space() }
-                MotionEvent.ACTION_CANCEL -> { bg.setColor(t.key); pressAnim(v, false) }
+                MotionEvent.ACTION_UP -> { glowOff(bg, t.key); pressAnim(v, false); if (!moved) space() }
+                MotionEvent.ACTION_CANCEL -> { glowOff(bg, t.key); pressAnim(v, false) }
             }
             true
         }
@@ -945,12 +945,47 @@ class NovaService : InputMethodService() {
     }
 
     /** Typing feel: a key sinks a little under your finger and springs back when you let go. */
-    private fun pressAnim(v: View, down: Boolean, scale: Float = 0.9f) {
+    /**
+     * The key press you can feel: the key sinks (shrinks and drops 2 dp) the moment you touch it, then springs back
+     * past its size and settles when you let go.
+     */
+    private fun pressAnim(v: View, down: Boolean, scale: Float = 0.86f) {
         v.animate().cancel()
-        if (down) v.animate().scaleX(scale).scaleY(scale).setDuration(45)
+        if (down) v.animate().scaleX(scale).scaleY(scale).translationY(dp(2).toFloat()).setDuration(40)
             .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
-        else v.animate().scaleX(1f).scaleY(1f).setDuration(170)
-            .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
+        else v.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(260)
+            .setInterpolator(android.view.animation.OvershootInterpolator(4.5f)).start()
+    }
+
+    /** Running glow fades, one per key, so a key pressed again mid-fade starts cleanly. */
+    private val glowFades = HashMap<GradientDrawable, android.animation.ValueAnimator>()
+
+    /** A pressed key lights up, tinted with the theme's accent (teal on AMOLED black). */
+    private fun glowColor(fill: Int): Int {
+        val t = theme()
+        val lit = pressedColor(fill)
+        fun mix(x: Int, y: Int, f: Float) = (x + (y - x) * f).toInt()
+        return Color.rgb(mix(Color.red(lit), Color.red(t.accent), 0.35f), mix(Color.green(lit), Color.green(t.accent), 0.35f),
+            mix(Color.blue(lit), Color.blue(t.accent), 0.35f))
+    }
+
+    private fun glowOn(bg: GradientDrawable, fill: Int) {
+        glowFades.remove(bg)?.cancel()
+        bg.setColor(glowColor(fill))
+    }
+
+    /** The glow fades out after you let go, instead of switching off. */
+    private fun glowOff(bg: GradientDrawable, fill: Int) {
+        glowFades.remove(bg)?.cancel()
+        val anim = android.animation.ValueAnimator.ofArgb(glowColor(fill), fill).apply {
+            duration = 220
+            addUpdateListener { bg.setColor(it.animatedValue as Int) }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) { if (glowFades[bg] === a) glowFades.remove(bg) }
+            })
+        }
+        glowFades[bg] = anim
+        anim.start()
     }
 
     /** With fast two-thumb typing, only the key that last opened the bubble may close it. */
@@ -1190,7 +1225,7 @@ class NovaService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = e.x; swiping = false; words = 0
-                    bg.setColor(pressedColor(fill)); pressAnim(v, true); buzz(v); backspace(); ui.postDelayed(rep, 400)
+                    glowOn(bg, fill); pressAnim(v, true); buzz(v); backspace(); ui.postDelayed(rep, 400)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = startX - e.x
@@ -1209,7 +1244,7 @@ class NovaService : InputMethodService() {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    bg.setColor(fill); pressAnim(v, false); ui.removeCallbacks(rep)
+                    glowOff(bg, fill); pressAnim(v, false); ui.removeCallbacks(rep)
                     // Letting go after holding Delete gets Gboard's release tick.
                     if (!swiping && e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime > 400) Haptics.keyRelease(this, v)
                     if (swiping && cursor >= 0) {
