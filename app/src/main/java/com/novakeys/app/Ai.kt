@@ -38,6 +38,8 @@ object Prefs {
     fun clipSuggest(c: Context) = p(c).getBoolean("clipSuggest", true)
     /** Offer your newest screenshot (needs the photos permission). */
     fun shots(c: Context) = p(c).getBoolean("shots", false)
+    /** Keep what you copy for an hour in the clipboard panel. */
+    fun clipHistory(c: Context) = p(c).getBoolean("clipHistory", true)
     // Gboard's own settings, with its defaults.
     fun autoCap(c: Context) = p(c).getBoolean("autoCap", true)
     fun autoSpace(c: Context) = p(c).getBoolean("autoSpace", true)

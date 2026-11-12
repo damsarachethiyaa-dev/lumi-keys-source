@@ -47,6 +47,28 @@ object Recent {
         return ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
     }
 
+    /** Screenshots from the last [windowMs], newest first, for the clipboard panel (when the setting is on). */
+    fun recentShots(ctx: Context, windowMs: Long): List<Shot> {
+        if (!Prefs.shots(ctx) || !canReadShots(ctx)) return emptyList()
+        val since = (System.currentTimeMillis() - windowMs) / 1000
+        val pathCol = if (Build.VERSION.SDK_INT >= 29) MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA
+        val cols = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED, pathCol, MediaStore.Images.Media.DISPLAY_NAME)
+        val out = ArrayList<Shot>()
+        runCatching {
+            ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cols,
+                "${MediaStore.Images.Media.DATE_ADDED} >= ?", arrayOf(since.toString()),
+                "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
+                while (c.moveToNext() && out.size < 12) {
+                    val where = (c.getString(2).orEmpty() + " " + c.getString(3).orEmpty()).lowercase()
+                    if ("screenshot" !in where) continue
+                    val id = c.getLong(0)
+                    out.add(Shot(id, ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id), c.getLong(1) * 1000))
+                }
+            }
+        }
+        return out
+    }
+
     /** The newest screenshot from the last two minutes, if the setting is on and it was not used yet. */
     fun latestShot(ctx: Context): Shot? {
         if (!Prefs.shots(ctx) || !canReadShots(ctx)) return null

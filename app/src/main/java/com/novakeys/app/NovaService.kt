@@ -104,7 +104,6 @@ class NovaService : InputMethodService() {
     private var caps = false
     private var symbols = false
     private var symPage = 0
-    private val clips = ArrayDeque<String>()
     private lateinit var root: LinearLayout
     private lateinit var topBars: FrameLayout
     private lateinit var body: LinearLayout
@@ -117,8 +116,10 @@ class NovaService : InputMethodService() {
         // Passwords and other copies an app marks sensitive are not offered in the suggestion row.
         val sensitive = Build.VERSION.SDK_INT >= 24 && clip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
         if (!t.isNullOrBlank()) {
-            clips.remove(t); clips.addFirst(t); while (clips.size > 15) clips.removeLast()
-            if (!sensitive) { Recent.noteClip(t); ui.post { updateStrip() } }
+            if (!sensitive) {
+                if (Prefs.clipHistory(this)) ClipStore.add(this, t)
+                Recent.noteClip(t); chipsLive = true; ui.post { updateStrip() }
+            }
         }
     }
     private val voiceReceiver = object : BroadcastReceiver() {
@@ -182,6 +183,7 @@ class NovaService : InputMethodService() {
         // Number, phone and date fields open on the digits page.
         symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
         Words.blockOffensive = Prefs.noOffensive(this)
+        chipsLive = true; undoAction = null
         setInputView(onCreateInputView())
         refreshState()
         checkShot()
@@ -199,7 +201,7 @@ class NovaService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         hidePreview(null)
-        closeAlts(false)
+        closeAlts(false); clipMenu?.dismiss(); clipMenu = null
         finishSinhala()
         UserWords.save(this)
         super.onFinishInputView(finishingInput)
@@ -224,7 +226,7 @@ class NovaService : InputMethodService() {
             addView(tile(R.drawable.ic_ask) { openPanel(2) })
             addView(tile(R.drawable.ic_rewrite) { openPanel(0) })
             addView(tile(R.drawable.ic_translate) { openPanel(3) })
-            addView(tile(R.drawable.ic_clipboard) { mode = if (mode == Mode.CLIP) Mode.KEYS else Mode.CLIP; render() })
+            addView(tile(R.drawable.ic_clipboard) { openClipboard() })
         }
         topBars.addView(tool, FrameLayout.LayoutParams(-1, -1))
         // Word slots start under the circles' inner half.
@@ -404,47 +406,72 @@ class NovaService : InputMethodService() {
                 else if (Build.VERSION.SDK_INT >= 29) runCatching { contentResolver.loadThumbnail(shot.uri, android.util.Size(dp(96), dp(96)), null) }.getOrNull()
                 else null
             }
-            ui.post { pendingShot = s; shotThumb = thumb; updateStrip() }
+            ui.post {
+                if (s != null && s.id != pendingShot?.id) chipsLive = true
+                pendingShot = s; shotThumb = thumb; updateStrip()
+            }
         }
     }
 
+    /** Chips show from when something is copied, captured or can be undone until you type, as on Gboard. */
+    private var chipsLive = false
+    /** What the Undo chip does (after pasting from a chip, or deleting a selection or whole words). */
+    private var undoAction: (() -> Unit)? = null
+
+    private fun offerUndo(action: () -> Unit) {
+        undoAction = { action(); undoAction = null; updateStrip() }
+        chipsLive = true
+        updateStrip()
+    }
+
+    /** You started typing: the chips make way for word suggestions and do not come back. */
+    private fun chipsOff() {
+        if (!chipsLive && undoAction == null) return
+        chipsLive = false; undoAction = null
+        Recent.clipUsed()
+        pendingShot?.let { Recent.shotDone = it.id }
+    }
+
     /**
-     * Shows chips for what you just copied or screenshotted, in place of the tools or predictions, when you are not in
-     * the middle of a word. Returns true when it did.
+     * Gboard's chip row, measured on the phone: chips are 34 dp pills (#191919 on black) 8 dp apart, centred when they
+     * fit and scrolling sideways when they do not. Screenshot, what you copied, a phone number / email / link pulled
+     * out of it, then Undo. Returns true when it showed any.
      */
     private fun recentChips(): Boolean {
-        if (mode != Mode.KEYS || isPassword() || currentPrefix().isNotEmpty() || latinBuf.isNotEmpty()) return false
+        if (mode != Mode.KEYS || isPassword() || !chipsLive || latinBuf.isNotEmpty()) return false
         val now = System.currentTimeMillis()
         val shot = pendingShot?.takeIf { now - it.takenAt < Recent.WINDOW_MS && it.id != Recent.shotDone }
         val clip = if (Prefs.clipSuggest(this)) Recent.pendingClip() else null
-        if (shot == null && clip == null) return false
+        val undo = undoAction
+        if (shot == null && clip == null && undo == null) return false
         val t = theme()
         tool.visibility = View.GONE; strip.visibility = View.VISIBLE
         strip.removeAllViews()
-        // Gboard's chip, measured from its layout: a 32 dp pill as wide as its content, at the left of the row; the
-        // picture in a 26 dp circle 3 dp from the edge, the label 8 dp after it and 12 dp from the end. No close
-        // button: chips go when you type, paste, or after two minutes.
         val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
             setPadding(dp(4), 0, dp(4), 0)
-            layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
         }
-        strip.addView(row)
+        strip.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; isFillViewport = true; overScrollMode = View.OVER_SCROLL_NEVER
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+            addView(row, FrameLayout.LayoutParams(-2, -1))
+        })
+        val chipColor = if (Prefs.theme(this) == 3) c("#191919") else mixC(t.bg, t.key, 0.55f)
         fun chip(icon: View, label: String, tap: () -> Unit) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            background = round(t.key, 16)
-            layoutParams = LinearLayout.LayoutParams(-2, dp(32)).apply { setMargins(dp(4), 0, dp(4), 0) }
+            background = round(chipColor, 17)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(34)).apply { setMargins(dp(4), 0, dp(4), 0) }
             addView(icon)
             addView(TextView(context).apply {
                 text = label; textSize = 14f; setTextColor(t.fg); typeface = keyFont; isSingleLine = true
-                ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(170)
-                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, dp(12), 0) }
+                ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(120)
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(10), 0, dp(15), 0) }
             })
             setOnClickListener { buzz(this); tap() }
         }
         fun icon(res: Int) = ImageView(this).apply {
             setImageResource(res); setColorFilter(t.fg)
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { setMargins(dp(10), 0, 0, 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { setMargins(dp(13), 0, 0, 0) }
         }
         if (shot != null) row.addView(chip(ImageView(this).apply {
             val b = shotThumb
@@ -455,23 +482,29 @@ class NovaService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { setMargins(dp(3), 0, 0, 0) }
         }, "Screenshot") { pasteShot(shot) })
         if (clip != null) row.addView(chip(icon(R.drawable.ic_clipboard), clip.replace('\n', ' ').trim()) { pasteClip(clip) })
-        // A phone number, email or link inside a longer copy gets its own chip.
-        val item = if (clip != null && shot == null) Recent.pulledItem(clip) else null
-        if (item != null) row.addView(chip(TextView(this).apply {
-            text = if ('@' in item) "@" else if (item.any { it.isLetter() }) "\uD83D\uDD17" else "\u260E"
-            textSize = 14f; setTextColor(t.fg); gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(10), 0, 0, 0) }
-        }, item) { pasteClip(item) })
+        val item = if (clip != null) Recent.pulledItem(clip) else null
+        if (item != null) row.addView(chip(icon(pulledIcon(item)), item) { pasteClip(item) })
+        if (undo != null) row.addView(chip(icon(R.drawable.ic_undo), "Undo") { undo() })
         // Take the chips away by themselves once the two minutes are over.
         ui.removeCallbacks(expireChips); ui.postDelayed(expireChips, Recent.WINDOW_MS)
         return true
     }
     private val expireChips = Runnable { updateStrip() }
 
+    private fun pulledIcon(item: String) = when {
+        '@' in item -> R.drawable.ic_mail
+        item.any { it.isLetter() } -> R.drawable.ic_link
+        else -> R.drawable.ic_phone
+    }
+
+    /** Pastes a chip's text. The copy chips go; an Undo chip takes the paste back. */
     private fun pasteClip(text: String) {
         Recent.clipUsed()
         currentInputConnection?.commitText(text, 1)
-        updateStrip()
+        offerUndo {
+            val ic = currentInputConnection
+            if (ic?.getTextBeforeCursor(text.length, 0)?.toString() == text) ic.deleteSurroundingText(text.length, 0)
+        }
     }
 
     /** Pastes the screenshot as an image where the app takes images; elsewhere copies it so you can paste it. */
@@ -600,6 +633,7 @@ class NovaService : InputMethodService() {
     private fun commitGlide(words: List<String>) {
         val ic = currentInputConnection ?: return
         if (words.isEmpty()) return
+        chipsOff()
         val up = shift || caps
         val cased = words.map { if (caps) it.uppercase() else if (up && !it.startsWith("I")) it.replaceFirstChar { c -> c.uppercaseChar() } else it }
         val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
@@ -1240,7 +1274,7 @@ class NovaService : InputMethodService() {
         body.removeAllViews()
         charLabels.clear()
         shiftIcon = null
-        topBars.visibility = if (mode == Mode.PANEL || mode == Mode.MORE || mode == Mode.EMOJI || mode == Mode.EMOJI_SEARCH) View.GONE else View.VISIBLE
+        topBars.visibility = if (mode == Mode.PANEL || mode == Mode.MORE || mode == Mode.EMOJI || mode == Mode.EMOJI_SEARCH || mode == Mode.CLIP) View.GONE else View.VISIBLE
         when (mode) {
             Mode.KEYS -> renderKeys()
             Mode.EMOJI -> renderEmoji()
@@ -1400,7 +1434,11 @@ class NovaService : InputMethodService() {
                     if (!swiping && e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime > 400) Haptics.keyRelease(this, v)
                     if (swiping && cursor >= 0) {
                         val ic = currentInputConnection
-                        if (words > 0 && e.actionMasked == MotionEvent.ACTION_UP) ic?.commitText("", 1)
+                        if (words > 0 && e.actionMasked == MotionEvent.ACTION_UP) {
+                            val gone = ic?.getSelectedText(0)?.toString().orEmpty()
+                            ic?.commitText("", 1)
+                            if (gone.isNotEmpty()) offerUndo { currentInputConnection?.commitText(gone, 1) }
+                        }
                         else ic?.setSelection(cursor, cursor)
                     }
                     swiping = false
@@ -1868,26 +1906,178 @@ class NovaService : InputMethodService() {
         return true
     }
 
+    // ---- clipboard panel, laid out like Gboard's (measured on the phone) ----
+    private var clipEdit = false
+    private val clipSelected = HashSet<ClipStore.Item>()
+    private var panelShots: List<Pair<Recent.Shot, android.graphics.Bitmap?>> = emptyList()
+    private var clipMenu: PopupWindow? = null
+
+    private fun openClipboard() {
+        mode = Mode.CLIP; clipEdit = false; clipSelected.clear()
+        render()
+        loadPanelShots()
+    }
+
+    /** Screenshots from the last hour, loaded in the background; the panel redraws when they are ready. */
+    private fun loadPanelShots() {
+        if (!Prefs.shots(this)) { panelShots = emptyList(); return }
+        worker.execute {
+            val list = Recent.recentShots(this, ClipStore.KEEP_MS).take(6).map { s ->
+                s to (if (Build.VERSION.SDK_INT >= 29) runCatching { contentResolver.loadThumbnail(s.uri, android.util.Size(dp(220), dp(330)), null) }.getOrNull() else null)
+            }
+            ui.post { panelShots = list; if (mode == Mode.CLIP) render() }
+        }
+    }
+
+    /**
+     * Header: back, "Clipboard", the on/off switch and edit (34 dp circles, 17 dp from the edges). Then "Recent" and
+     * "Pinned", each a two-column grid of rounded cards 8 dp apart: copied text, phone numbers / emails / links pulled
+     * out of it, and screenshots. Tap a card to paste; hold it for Paste, Pin, Delete.
+     */
     private fun renderClips() {
         val t = theme()
-        val sv = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dpf(keysHeight() - rowH())) }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        if (clips.isEmpty()) col.addView(TextView(this).apply { text = "Copy some text and it will appear here."; setTextColor(t.dim); setPadding(dp(16), dp(12), dp(16), dp(12)) })
-        for (s in clips) col.addView(TextView(this).apply {
-            text = s.take(120); setTextColor(t.fg); textSize = 15f; maxLines = 2
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = round(t.key, 12)
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(3), dp(12), dp(3)) }
-            setOnClickListener { buzz(this); type(s) }
+        val amoled = Prefs.theme(this) == 3
+        val cardColor = if (amoled) c("#4C4C4C") else mixC(t.key, t.fg, 0.12f)
+        val on = Prefs.clipHistory(this)
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(t.bg); setPadding(dp(17), 0, dp(17), 0)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46))
+            addView(roundIcon(R.drawable.ic_back, t.key, t.fg, dp(34)) {
+                if (clipEdit) { clipEdit = false; clipSelected.clear(); render() } else { mode = Mode.KEYS; render() }
+            })
+            addView(TextView(context).apply {
+                text = if (clipEdit) "${clipSelected.size} selected" else "Clipboard"
+                textSize = 20f; setTextColor(t.fg); typeface = keyFont; setPadding(dp(13), 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            })
+            fun button(icon: Int, click: () -> Unit) = roundIcon(icon, t.key, t.fg, dp(34), click).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(16)
+            }
+            if (clipEdit) {
+                addView(button(R.drawable.ic_pin) {
+                    val pin = clipSelected.any { !it.pinned }
+                    clipSelected.forEach { ClipStore.setPinned(this@NovaService, it, pin) }
+                    clipEdit = false; clipSelected.clear(); render()
+                })
+                addView(button(R.drawable.ic_delete) {
+                    ClipStore.delete(this@NovaService, clipSelected); clipEdit = false; clipSelected.clear(); render()
+                })
+            } else {
+                addView(button(if (on) R.drawable.ic_toggle_on else R.drawable.ic_toggle_off) {
+                    Prefs.p(this@NovaService).edit().putBoolean("clipHistory", !on).apply(); render()
+                })
+                addView(button(R.drawable.ic_edit) { clipEdit = true; clipSelected.clear(); render() })
+            }
         })
+
+        val sv = ScrollView(this).apply {
+            setBackgroundColor(t.bg); isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(-1, dpf(keysHeight()))
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(17), 0, dp(17), dp(12)) }
         sv.addView(col)
         body.addView(sv)
-        body.addView(rowOf().apply {
-            addView(key("ABC", 1.5f, t.mod, t.onMod, size = 18f, radius = 24) { mode = Mode.KEYS; render() })
-            addView(key("Clear", 1.5f, t.fn, size = 15f) { clips.clear(); render() })
-            addView(key("", 5.5f) { type(" ") })
-            addView(delKey())
+        fun note(s: String) = col.addView(TextView(this).apply {
+            text = s; textSize = 14f; setTextColor(t.dim); gravity = Gravity.CENTER; setPadding(dp(12), dp(28), dp(12), 0)
         })
+        if (!on) { note("Clipboard is off. Turn it on with the switch above to keep what you copy for an hour."); return }
+
+        val colW = (resources.displayMetrics.widthPixels - dp(17) * 2 - dp(8)) / 2
+        fun cardBg(selected: Boolean) = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat(); setColor(cardColor); if (selected) setStroke(dp(2), t.accent)
+        }
+        /** A text card; [item] is set for real history entries (they can be selected, pinned and deleted). */
+        fun textCard(text: String, icon: Int?, item: ClipStore.Item?): View = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(item != null && item in clipSelected)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            if (icon != null) addView(ImageView(context).apply {
+                setImageResource(icon); setColorFilter(t.fg)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { bottomMargin = dp(6) }
+            })
+            addView(TextView(context).apply {
+                this.text = text.take(400); textSize = 15f; setTextColor(t.fg); typeface = keyFont; maxLines = 5
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            setOnClickListener {
+                buzz(this)
+                if (clipEdit && item != null) { if (!clipSelected.add(item)) clipSelected.remove(item); render() }
+                else if (!clipEdit) type(text)
+            }
+            if (item != null) setOnLongClickListener { if (!clipEdit) { buzz(this); showClipMenu(this, item) }; true }
+        }
+        fun shotCard(shot: Recent.Shot, b: android.graphics.Bitmap?): View = ImageView(this).apply {
+            if (b != null) setImageBitmap(b)
+            adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER
+            background = round(cardColor, 8); clipToOutline = true
+            minimumHeight = dp(60)
+            setOnClickListener { if (!clipEdit) { buzz(this); pasteShot(shot) } }
+        }
+        /** Two columns; each card goes to the shorter one. */
+        fun grid(cards: List<Pair<View, Int>>) {
+            val cols = List(2) { LinearLayout(this).apply { orientation = LinearLayout.VERTICAL } }
+            val heights = IntArray(2)
+            for ((v, h) in cards) {
+                val k = if (heights[1] < heights[0]) 1 else 0
+                cols[k].addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                heights[k] += h + dp(8)
+            }
+            col.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(cols[0], LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+                addView(cols[1], LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4) })
+            })
+        }
+        fun label(s: String) = col.addView(TextView(this).apply {
+            text = s; textSize = 13f; setTextColor(t.dim); typeface = keyFont; setPadding(dp(4), dp(6), 0, dp(8))
+        })
+        fun textHeight(s: String, icon: Boolean) = dp(42) + dp(19) * ((s.length / 22).coerceAtMost(4)) + if (icon) dp(22) else 0
+
+        // Recent: screenshots and copies together, newest first.
+        class Entry(val time: Long, val cards: List<Pair<View, Int>>)
+        val entries = ArrayList<Entry>()
+        for ((shot, b) in panelShots) {
+            val h = if (b != null) colW * b.height / b.width else dp(60)
+            entries.add(Entry(shot.takenAt, listOf(shotCard(shot, b) to h)))
+        }
+        for (item in ClipStore.recent(this)) {
+            val cards = ArrayList<Pair<View, Int>>()
+            cards.add(textCard(item.text, null, item) to textHeight(item.text, false))
+            Recent.pulledItem(item.text)?.let { cards.add(textCard(it, pulledIcon(it), null) to textHeight(it, true)) }
+            entries.add(Entry(item.time, cards))
+        }
+        val pinned = ClipStore.pinned(this)
+        if (entries.isEmpty() && pinned.isEmpty()) { note("Copy text or take a screenshot and it will show here for an hour. Hold a card to pin it."); return }
+        if (entries.isNotEmpty()) { label("Recent"); grid(entries.sortedByDescending { it.time }.flatMap { it.cards }) }
+        if (pinned.isNotEmpty()) { label("Pinned"); grid(pinned.map { textCard(it.text, null, it) to textHeight(it.text, false) }) }
+    }
+
+    /** Hold a card: Paste, Pin (or Unpin), Delete, as a small menu beside it. */
+    private fun showClipMenu(anchor: View, item: ClipStore.Item) {
+        clipMenu?.dismiss()
+        val t = theme()
+        val fill = if (Prefs.theme(this) == 3) c("#5A5A5A") else mixC(t.key, t.fg, 0.2f)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = round(fill, 8) }
+        val popup = PopupWindow(list, dp(150), -2).apply { isOutsideTouchable = true; isTouchable = true; elevation = dp(6).toFloat() }
+        fun row(icon: Int, label: String, last: Boolean = false, act: () -> Unit) {
+            list.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(18), 0, dp(12), 0)
+                layoutParams = LinearLayout.LayoutParams(-1, dp(50))
+                addView(ImageView(context).apply { setImageResource(icon); setColorFilter(t.fg); layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)) })
+                addView(TextView(context).apply { text = label; textSize = 16f; setTextColor(t.fg); typeface = keyFont; setPadding(dp(18), 0, 0, 0) })
+                setOnClickListener { buzz(this); popup.dismiss(); act() }
+            })
+            if (!last) list.addView(View(this).apply { setBackgroundColor(t.bg); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) })
+        }
+        row(R.drawable.ic_clipboard, "Paste") { type(item.text) }
+        row(R.drawable.ic_pin, if (item.pinned) "Unpin" else "Pin") { ClipStore.setPinned(this, item, !item.pinned); render() }
+        row(R.drawable.ic_delete, "Delete", last = true) { ClipStore.delete(this, listOf(item)); render() }
+        val loc = IntArray(2); anchor.getLocationInWindow(loc)
+        val x = (if (loc[0] > resources.displayMetrics.widthPixels / 2) loc[0] - dp(158) else loc[0] + anchor.width + dp(8))
+            .coerceIn(dp(8), resources.displayMetrics.widthPixels - dp(158))
+        runCatching { popup.showAtLocation(body, Gravity.NO_GRAVITY, x, loc[1]) }
+        clipMenu = popup
     }
 
     // ---- AI panels ----
@@ -2233,7 +2423,7 @@ class NovaService : InputMethodService() {
             Tool(R.drawable.ic_sparkle, "Fix mistakes") { openPanel(1) },
             Tool(R.drawable.ic_translate, "Translate") { openPanel(3) },
             Tool(R.drawable.ic_smile, "Emoji") { mode = Mode.EMOJI; render() },
-            Tool(R.drawable.ic_clipboard, "Clipboard") { mode = Mode.CLIP; render() },
+            Tool(R.drawable.ic_clipboard, "Clipboard") { openClipboard() },
             Tool(R.drawable.ic_undo, "Undo") { mode = Mode.KEYS; render(); undo() },
             Tool(R.drawable.ic_more, "Theme") {
                 Prefs.p(this).edit().putInt("theme", (Prefs.theme(this) + 1) % 4).apply()
@@ -2267,6 +2457,7 @@ class NovaService : InputMethodService() {
     /** Typed character. Punctuation right after a tapped suggestion replaces the space it added. */
     private fun typeChar(s: String) {
         if (searchInput(s)) return
+        chipsOff()
         if (singlishType(s)) return
         if (kombuPending != null) { currentInputConnection?.commitText(kombuPending, 1); kombuPending = null }
         val ic = currentInputConnection ?: return
@@ -2294,7 +2485,10 @@ class NovaService : InputMethodService() {
         suggestionSpace = false
         if (undoCorrection()) return
         val ic = currentInputConnection ?: return
-        if (ic.getSelectedText(0).isNullOrEmpty()) deleteOne(ic) else ic.commitText("", 1)
+        val selected = ic.getSelectedText(0)?.toString().orEmpty()
+        if (selected.isEmpty()) { deleteOne(ic); return }
+        ic.commitText("", 1)
+        if (selected.length > 1) offerUndo { currentInputConnection?.commitText(selected, 1) }
     }
 
     /**
