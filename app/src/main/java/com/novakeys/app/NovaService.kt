@@ -1242,7 +1242,10 @@ class NovaService : InputMethodService() {
 
     private fun renderEmoji() {
         val t = theme()
-        val panel = mixC(t.key, t.fg, 0.04f)
+        // AMOLED black: the emoji panel is pure black like the keys, with dark grey pills.
+        val amoled = Prefs.theme(this) == 3
+        val panel = if (amoled) t.bg else mixC(t.key, t.fg, 0.04f)
+        val chip = if (amoled) mixC(t.bg, t.key, 0.7f) else t.key
         val cellW = (resources.displayMetrics.widthPixels - dp(12)) / 9
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(panel) }
 
@@ -1252,10 +1255,10 @@ class NovaService : InputMethodService() {
             setPadding(dp(6), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(-1, dp(44))
         }
-        top.addView(roundIcon(R.drawable.ic_back, t.key, t.fg, dp(34)) { mode = Mode.KEYS; render() })
+        top.addView(roundIcon(R.drawable.ic_back, chip, t.fg, dp(34)) { mode = Mode.KEYS; render() })
         top.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            background = round(t.key, 17); setPadding(dp(10), 0, dp(12), 0)
+            background = round(chip, 17); setPadding(dp(10), 0, dp(12), 0)
             layoutParams = LinearLayout.LayoutParams(dp(109), dp(34)).apply { setMargins(dp(8), 0, dp(4), 0) }
             addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_search); setColorFilter(mixC(t.key, t.fg, 0.7f))
@@ -1355,45 +1358,82 @@ class NovaService : InputMethodService() {
         })
     }
 
-    /** Emoji search: what you type goes into the search box, and matching emoji show above the keys. */
+    /** Emoji search, AMOLED black: a search pill on the keyboard's own background; results (or ideas) above the keys. */
     private fun renderEmojiSearch() {
         val t = theme()
-        val panel = mixC(t.key, t.fg, 0.04f)
         body.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(panel); setPadding(dp(6), 0, dp(6), 0)
-            layoutParams = LinearLayout.LayoutParams(-1, dp(44))
-            addView(roundIcon(R.drawable.ic_back, t.key, t.fg, dp(34)) { mode = Mode.EMOJI; render() })
-            addView(TextView(context).apply {
-                textSize = 16f; typeface = keyFont; gravity = Gravity.CENTER_VERTICAL
-                background = round(t.key, 17); setPadding(dp(14), 0, dp(14), 0)
-                layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply { setMargins(dp(8), 0, 0, 0) }
-            }.also { searchBox = it })
+            setBackgroundColor(t.bg); setPadding(dp(8), dp(6), dp(10), dp(2))
+            layoutParams = LinearLayout.LayoutParams(-1, dp(52))
+            addView(roundIcon(R.drawable.ic_back, t.bg, t.fg, dp(38)) { mode = Mode.EMOJI; render() })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), 0, dp(4), 0)
+                layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(6), 0, 0, 0) }
+                addView(ImageView(context).apply {
+                    setImageResource(R.drawable.ic_search); setColorFilter(t.dim)
+                    layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                })
+                addView(TextView(context).apply {
+                    textSize = 16f; typeface = keyFont; gravity = Gravity.CENTER_VERTICAL; isSingleLine = true
+                    setPadding(dp(10), 0, 0, 0); layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+                }.also { searchBox = it })
+                addView(TextView(context).apply {
+                    text = "✕"; textSize = 15f; setTextColor(t.dim); gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                    setOnClickListener { buzz(this); emojiQuery = ""; updateEmojiSearch() }
+                }.also { searchClear = it })
+            }.also { searchPill = it })
         })
         body.addView(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false; setBackgroundColor(panel)
-            layoutParams = LinearLayout.LayoutParams(-1, dpf(50f))
-            addView(LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(6), 0, dp(6), 0) }.also { searchResults = it })
+            isHorizontalScrollBarEnabled = false; setBackgroundColor(t.bg)
+            layoutParams = LinearLayout.LayoutParams(-1, dpf(54f))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, dp(6), 0)
+            }.also { searchResults = it })
         })
         renderKeys()
         updateEmojiSearch()
     }
 
+    private var searchPill: LinearLayout? = null
+    private var searchClear: View? = null
+
     private fun updateEmojiSearch() {
         val t = theme()
-        searchBox?.apply {
-            text = if (emojiQuery.isEmpty()) "Search emoji" else "$emojiQuery|"
-            setTextColor(if (emojiQuery.isEmpty()) mixC(t.key, t.fg, 0.6f) else t.fg)
+        val typing = emojiQuery.isNotEmpty()
+        val pill = mixC(t.bg, t.key, 0.7f)
+        searchPill?.background = GradientDrawable().apply {
+            cornerRadius = dp(20).toFloat(); setColor(pill)
+            if (typing) setStroke(dp(1), t.accent)
         }
+        searchBox?.apply {
+            text = if (typing) "$emojiQuery|" else "Search emoji"
+            setTextColor(if (typing) t.fg else t.dim)
+        }
+        searchClear?.visibility = if (typing) View.VISIBLE else View.GONE
         val row = searchResults ?: return
         row.removeAllViews()
+        (row.parent as? HorizontalScrollView)?.scrollTo(0, 0)
         val cellW = (resources.displayMetrics.widthPixels - dp(12)) / 9
-        val found = if (emojiQuery.isBlank()) Prefs.recentEmoji(this) else Emoji.search(emojiQuery)
-        if (found.isEmpty() && emojiQuery.isNotBlank()) row.addView(TextView(this).apply {
-            text = "No emoji found"; textSize = 14f; setTextColor(mixC(t.key, t.fg, 0.6f)); gravity = Gravity.CENTER_VERTICAL
+        fun cell(e: String) = row.addView(emojiCell(e, cellW).apply { layoutParams = LinearLayout.LayoutParams(cellW, -1) })
+        if (!typing) {
+            // Before you type: your recent emoji, then searches to try.
+            Prefs.recentEmoji(this).take(8).forEach { cell(it) }
+            for (idea in Emoji.ideas) row.addView(TextView(this).apply {
+                text = idea; textSize = 14f; setTextColor(t.fg); gravity = Gravity.CENTER; typeface = keyFont
+                background = round(pill, 16); setPadding(dp(14), 0, dp(14), 0)
+                layoutParams = LinearLayout.LayoutParams(-2, dp(32)).apply { setMargins(dp(4), 0, dp(4), 0) }
+                setOnClickListener { buzz(this); emojiQuery = idea; updateEmojiSearch() }
+            })
+            return
+        }
+        val found = Emoji.search(emojiQuery, Prefs.recentEmoji(this))
+        if (found.isEmpty()) row.addView(TextView(this).apply {
+            text = "No emoji for \"$emojiQuery\""; textSize = 14f; setTextColor(t.dim); gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, 0, 0); layoutParams = LinearLayout.LayoutParams(-2, -1)
         })
-        for (e in found) row.addView(emojiCell(e, cellW).apply { layoutParams = LinearLayout.LayoutParams(cellW, -1) })
+        found.forEach { cell(it) }
     }
 
     // ---- Sinhala: Singlish (phonetic) and Wijesekara ----
