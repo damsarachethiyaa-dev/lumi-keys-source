@@ -421,41 +421,47 @@ class NovaService : InputMethodService() {
         val t = theme()
         tool.visibility = View.GONE; strip.visibility = View.VISIBLE
         strip.removeAllViews()
-        fun chip(icon: View, label: String, tap: () -> Unit, close: () -> Unit) = LinearLayout(this).apply {
+        // Gboard's chip, measured from its layout: a 32 dp pill as wide as its content, at the left of the row; the
+        // picture in a 26 dp circle 3 dp from the edge, the label 8 dp after it and 12 dp from the end. No close
+        // button: chips go when you type, paste, or after two minutes.
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), 0)
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+        }
+        strip.addView(row)
+        fun chip(icon: View, label: String, tap: () -> Unit) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            background = round(mixC(t.bg, t.key, 0.8f), 18); setPadding(dp(8), 0, dp(2), 0)
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { setMargins(dp(6), 0, dp(6), 0) }
+            background = round(t.key, 16)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(32)).apply { setMargins(dp(4), 0, dp(4), 0) }
             addView(icon)
             addView(TextView(context).apply {
-                text = label; textSize = 15f; setTextColor(t.fg); typeface = keyFont; maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(8), 0, dp(4), 0)
-                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-            })
-            addView(TextView(context).apply {
-                text = "✕"; textSize = 13f; setTextColor(t.dim); gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-                setOnClickListener { buzz(this); close() }
+                text = label; textSize = 14f; setTextColor(t.fg); typeface = keyFont; isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(170)
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, dp(12), 0) }
             })
             setOnClickListener { buzz(this); tap() }
         }
-        if (shot != null) strip.addView(chip(ImageView(this).apply {
+        fun icon(res: Int) = ImageView(this).apply {
+            setImageResource(res); setColorFilter(t.fg)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { setMargins(dp(10), 0, 0, 0) }
+        }
+        if (shot != null) row.addView(chip(ImageView(this).apply {
             val b = shotThumb
             if (b != null) setImageBitmap(b) else { setImageResource(R.drawable.ic_smile); setColorFilter(t.fg) }
-            scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true
-            background = round(t.key, 6)
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
-        }, "Screenshot", { pasteShot(shot) }, { Recent.shotDone = shot.id; updateStrip() }))
-        if (clip != null) strip.addView(chip(ImageView(this).apply {
-            setImageResource(R.drawable.ic_clipboard); setColorFilter(t.fg)
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
-        }, clip.replace('\n', ' ').trim(), { pasteClip(clip) }, { Recent.clipUsed(); updateStrip() }))
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(mixC(t.key, t.fg, 0.2f)) }
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { setMargins(dp(3), 0, 0, 0) }
+        }, "Screenshot") { pasteShot(shot) })
+        if (clip != null) row.addView(chip(icon(R.drawable.ic_clipboard), clip.replace('\n', ' ').trim()) { pasteClip(clip) })
         // A phone number, email or link inside a longer copy gets its own chip.
         val item = if (clip != null && shot == null) Recent.pulledItem(clip) else null
-        if (item != null) strip.addView(chip(TextView(this).apply {
+        if (item != null) row.addView(chip(TextView(this).apply {
             text = if ('@' in item) "@" else if (item.any { it.isLetter() }) "\uD83D\uDD17" else "\u260E"
-            textSize = 15f; setTextColor(t.fg); gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
-        }, item, { pasteClip(item) }, { Recent.clipUsed(); updateStrip() }))
+            textSize = 14f; setTextColor(t.fg); gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(10), 0, 0, 0) }
+        }, item) { pasteClip(item) })
         // Take the chips away by themselves once the two minutes are over.
         ui.removeCallbacks(expireChips); ui.postDelayed(expireChips, Recent.WINDOW_MS)
         return true
