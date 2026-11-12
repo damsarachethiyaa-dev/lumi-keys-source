@@ -83,6 +83,10 @@ object Ai {
 
     private class ApiError(val code: Int, message: String, val daily: Boolean = false) : RuntimeException(message)
 
+    /** Debug builds only: a test server that stands in for DeepSeek (set as devBaseUrl). Empty in release builds. */
+    @Volatile private var devBase = ""
+    private fun deepseek() = devBase.ifEmpty { DEEPSEEK }
+
 
     private fun open(url: String, headers: Map<String, String>): HttpURLConnection {
         return (URL(url).openConnection() as HttpURLConnection).apply {
@@ -140,7 +144,7 @@ object Ai {
                 .put("messages", JSONArray()
                     .put(JSONObject().put("role", "system").put("content", SYSTEM))
                     .put(JSONObject().put("role", "user").put("content", user)))
-            val r = post("$DEEPSEEK/chat/completions", mapOf("Authorization" to "Bearer $key"), body)
+            val r = post("${deepseek()}/chat/completions", mapOf("Authorization" to "Bearer $key"), body)
             r.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
         }
         3 -> {
@@ -164,19 +168,23 @@ object Ai {
         }
     }
 
-    /** Tries [first], then the backups, skipping any model that recently reported its limit. */
+    /**
+     * Tries [first], then the backups (Gemini only). A model that just reported its limit is skipped for a while, but
+     * only while another model is left to try: with one model (DeepSeek, Groq, Claude) every tap asks again, so a
+     * single "busy" or "limit" answer never locks you out, and each error shows its own message.
+     */
     private fun callWithBackups(prov: Int, key: String, first: String, user: String, useBackups: Boolean): String {
         val models = if (prov == 1 && useBackups) (listOf(first) + GEMINI_BACKUPS).distinct() else listOf(first)
+        val now = System.currentTimeMillis()
+        val ready = models.filter { (usedUpUntil[it] ?: 0L) <= now }.ifEmpty { listOf(models.first()) }
         var lastError: ApiError? = null
-        for (m in models) {
-            val now = System.currentTimeMillis()
-            if ((usedUpUntil[m] ?: 0L) > now) continue
+        for (m in ready) {
             try {
                 return call(prov, key, m, user)
             } catch (e: ApiError) {
                 // 429 is a limit and 500/503 mean temporarily overloaded: both are worth trying the next model.
                 if (e.code != 429 && e.code != 500 && e.code != 503) throw e
-                usedUpUntil[m] = now + if (e.daily) 3_600_000L else if (e.code == 429) 60_000L else 15_000L
+                if (models.size > 1) usedUpUntil[m] = now + if (e.daily) 3_600_000L else if (e.code == 429) 60_000L else 15_000L
                 lastError = e
             }
         }
@@ -198,7 +206,7 @@ object Ai {
             names.maxByOrNull { Regex("""\d+(\.\d+)?""").find(it)?.value?.toDoubleOrNull() ?: 0.0 }
         }
         2 -> {
-            val data = get("$DEEPSEEK/models", mapOf("Authorization" to "Bearer $key")).getJSONArray("data")
+            val data = get("${deepseek()}/models", mapOf("Authorization" to "Bearer $key")).getJSONArray("data")
             val ids = (0 until data.length()).map { data.getJSONObject(it).getString("id") }
             ids.firstOrNull { it == "deepseek-chat" } ?: ids.firstOrNull { "flash" in it || "chat" in it } ?: ids.firstOrNull()
         }
@@ -218,6 +226,8 @@ object Ai {
 
     /** Blocking; call off the main thread. */
     fun run(ctx: Context, instruction: String, text: String, background: String? = null): Result<String> = try {
+        val debuggable = (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        devBase = if (debuggable) Prefs.p(ctx).getString("devBaseUrl", "").orEmpty() else ""
         val prov = Prefs.provider(ctx)
         val key = Prefs.key(ctx, prov)
         if (key.isEmpty()) throw IllegalStateException("Add your ${Prefs.PROVIDERS[prov]} API key in Settings first.")
