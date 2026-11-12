@@ -40,6 +40,8 @@ object Prefs {
     fun shots(c: Context) = p(c).getBoolean("shots", false)
     /** Keep what you copy for an hour in the clipboard panel. */
     fun clipHistory(c: Context) = p(c).getBoolean("clipHistory", true)
+    /** The keyboard has offered to turn on screenshots once already. */
+    fun shotPromptDone(c: Context) = p(c).getBoolean("shotPromptDone", false)
     // Gboard's own settings, with its defaults.
     fun autoCap(c: Context) = p(c).getBoolean("autoCap", true)
     fun autoSpace(c: Context) = p(c).getBoolean("autoSpace", true)

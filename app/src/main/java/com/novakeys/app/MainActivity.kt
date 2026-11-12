@@ -19,6 +19,11 @@ import android.widget.*
  * switches and choices are segmented pills. Every setting keeps its old key, so nothing is lost on update.
  */
 class MainActivity : Activity() {
+    companion object {
+        /** Opened from the keyboard's "Turn on" chip: switch screenshots on and ask for photos straight away. */
+        const val ASK_SHOTS = "askShots"
+    }
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun c(s: String) = Color.parseColor(s)
 
@@ -39,7 +44,10 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
-        if (requestCode == 7 && !Recent.canReadShots(this)) {
+        if (requestCode == 7 && Recent.canReadShots(this)) {
+            Toast.makeText(this, "Screenshots are on. Take one and it shows above the keys.", Toast.LENGTH_LONG).show()
+            recreate()
+        } else if (requestCode == 7) {
             Prefs.p(this).edit().putBoolean("shots", false).apply()
             Toast.makeText(this, "Screenshots stay off without access to photos", Toast.LENGTH_SHORT).show()
             recreate()
@@ -360,5 +368,18 @@ class MainActivity : Activity() {
 
         setContentView(ScrollView(this).apply { setBackgroundColor(bg); isVerticalScrollBarEnabled = false; addView(root) })
         refreshStatus()
+        if (intent?.getBooleanExtra(ASK_SHOTS, false) == true) askShots()
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        if (i.getBooleanExtra(ASK_SHOTS, false)) askShots()
+    }
+
+    private fun askShots() {
+        Prefs.p(this).edit().putBoolean("shots", true).apply()
+        if (Recent.canReadShots(this)) { Toast.makeText(this, "Screenshots are on", Toast.LENGTH_SHORT).show(); recreate(); return }
+        requestPermissions(arrayOf(if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+            else android.Manifest.permission.READ_EXTERNAL_STORAGE), 7)
     }
 }

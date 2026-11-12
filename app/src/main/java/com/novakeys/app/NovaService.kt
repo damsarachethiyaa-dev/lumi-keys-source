@@ -393,7 +393,14 @@ class NovaService : InputMethodService() {
     private var pendingShot: Recent.Shot? = null
     private var shotThumb: android.graphics.Bitmap? = null
     private val shotObserver = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) { if (isInputViewShown) checkShot() }
+        override fun onChange(selfChange: Boolean) {
+            if (!isInputViewShown) return
+            if (Prefs.shots(this@NovaService) && Recent.canReadShots(this@NovaService)) checkShot()
+            // A new picture while screenshots are not set up: offer to turn them on, as Gboard does.
+            else if (!Prefs.shotPromptDone(this@NovaService) && System.currentTimeMillis() - shotPromptAt > 60_000) {
+                shotPromptAt = System.currentTimeMillis(); chipsLive = true; updateStrip()
+            }
+        }
     }
 
     /** Looks for a screenshot from the last two minutes (in the background) and shows it if there is one. */
@@ -412,6 +419,9 @@ class NovaService : InputMethodService() {
             }
         }
     }
+
+    /** When a screenshot was taken while screenshots were not set up (the "Turn on" chip shows for a while). */
+    private var shotPromptAt = 0L
 
     /** Chips show from when something is copied, captured or can be undone until you type, as on Gboard. */
     private var chipsLive = false
@@ -443,7 +453,9 @@ class NovaService : InputMethodService() {
         val shot = pendingShot?.takeIf { now - it.takenAt < Recent.WINDOW_MS && it.id != Recent.shotDone }
         val clip = if (Prefs.clipSuggest(this)) Recent.pendingClip() else null
         val undo = undoAction
-        if (shot == null && clip == null && undo == null) return false
+        val prompt = System.currentTimeMillis() - shotPromptAt < Recent.WINDOW_MS && !Prefs.shotPromptDone(this) &&
+            !(Prefs.shots(this) && Recent.canReadShots(this))
+        if (shot == null && clip == null && undo == null && !prompt) return false
         val t = theme()
         tool.visibility = View.GONE; strip.visibility = View.VISIBLE
         strip.removeAllViews()
@@ -457,14 +469,14 @@ class NovaService : InputMethodService() {
             addView(row, FrameLayout.LayoutParams(-2, -1))
         })
         val chipColor = if (Prefs.theme(this) == 3) c("#191919") else mixC(t.bg, t.key, 0.55f)
-        fun chip(icon: View, label: String, tap: () -> Unit) = LinearLayout(this).apply {
+        fun chip(icon: View, label: String, maxW: Int = 120, tap: () -> Unit) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             background = round(chipColor, 17)
             layoutParams = LinearLayout.LayoutParams(-2, dp(34)).apply { setMargins(dp(4), 0, dp(4), 0) }
             addView(icon)
             addView(TextView(context).apply {
                 text = label; textSize = 14f; setTextColor(t.fg); typeface = keyFont; isSingleLine = true
-                ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(120)
+                ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(maxW)
                 layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(10), 0, dp(15), 0) }
             })
             setOnClickListener { buzz(this); tap() }
@@ -485,6 +497,12 @@ class NovaService : InputMethodService() {
         val item = if (clip != null) Recent.pulledItem(clip) else null
         if (item != null) row.addView(chip(icon(pulledIcon(item)), item) { pasteClip(item) })
         if (undo != null) row.addView(chip(icon(R.drawable.ic_undo), "Undo") { undo() })
+        if (prompt) row.addView(chip(icon(R.drawable.ic_smile), "Turn on screenshot pasting", maxW = 260) {
+            shotPromptAt = 0L
+            Prefs.p(this).edit().putBoolean("shotPromptDone", true).apply()
+            startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.ASK_SHOTS, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        })
         // Take the chips away by themselves once the two minutes are over.
         ui.removeCallbacks(expireChips); ui.postDelayed(expireChips, Recent.WINDOW_MS)
         return true
