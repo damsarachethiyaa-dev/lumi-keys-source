@@ -20,7 +20,8 @@ object Prefs {
     /** 0 Dark, 1 Light, 2 Violet, 3 AMOLED black (the default). */
     fun theme(c: Context) = p(c).getInt("theme", 3)
     fun haptic(c: Context) = p(c).getBoolean("haptic", true)
-    fun autocorrect(c: Context) = p(c).getBoolean("autocorrect", true)
+    // Off unless you turn it on (a new key, so it is off after this update even if it was on before).
+    fun autocorrect(c: Context) = p(c).getBoolean("autocorrectOn", false)
     /** Off = Android's keyboard tap (the default feel); on = the strength slider below. */
     fun customVibe(c: Context) = p(c).getBoolean("customVibe", false)
     fun vibeStrength(c: Context) = p(c).getInt("vibeStrength", 30).coerceIn(1, 100)

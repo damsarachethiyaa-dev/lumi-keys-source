@@ -134,7 +134,7 @@ class MainActivity : Activity() {
         root.addView(strength)
         root.addView(CheckBox(this).apply {
             text = "Auto-correct spelling when I press space"; isChecked = Prefs.autocorrect(context)
-            setOnCheckedChangeListener { _, c -> Prefs.p(context).edit().putBoolean("autocorrect", c).apply() } })
+            setOnCheckedChangeListener { _, c -> Prefs.p(context).edit().putBoolean("autocorrectOn", c).apply() } })
         root.addView(text("Press Delete right after a correction to keep what you typed. Word list: FrequencyWords by Hermit Dave, CC BY-SA 4.0.", 12f))
         root.addView(text("Lumi Keys learns from your typing to get smarter: your words, phrases, names and Sinhala words. It stays on this phone, and nothing is learned in password or private boxes.", 12f))
         root.addView(btn("Clear what Lumi Keys learned from my typing") {
