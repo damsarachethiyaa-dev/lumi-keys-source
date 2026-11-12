@@ -362,7 +362,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this@MainActivity, "Cleared", Toast.LENGTH_SHORT).show() })
         }
 
-        root.addView(text("English word list: FrequencyWords by Hermit Dave, CC BY-SA 4.0", 11.5f, c("#6F6F6F")).apply {
+        root.addView(text("English word list: FrequencyWords by Hermit Dave. Sinhala words counted from Sinhala Wikipedia. Both CC BY-SA 4.0", 11.5f, c("#6F6F6F")).apply {
             gravity = Gravity.CENTER; setPadding(0, dp(24), 0, 0)
         })
 

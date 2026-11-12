@@ -61,7 +61,7 @@ class NovaService : InputMethodService() {
 
     private var suggestionSpace = false
 
-    private enum class Mode { KEYS, EMOJI, EMOJI_SEARCH, CLIP, PANEL, MORE }
+    private enum class Mode { KEYS, EMOJI, EMOJI_SEARCH, CLIP, PANEL, MORE, EDIT }
 
     private class AiTab(val label: String, val instruction: String)
     private class AiPanel(val title: String, val tabs: List<AiTab>)
@@ -1325,6 +1325,7 @@ class NovaService : InputMethodService() {
             Mode.EMOJI -> renderEmoji()
             Mode.EMOJI_SEARCH -> renderEmojiSearch()
             Mode.CLIP -> renderClips()
+            Mode.EDIT -> renderEdit()
             Mode.PANEL -> renderPanel()
             Mode.MORE -> renderMore()
         }
@@ -1951,6 +1952,125 @@ class NovaService : InputMethodService() {
         return true
     }
 
+    // ---- text editing panel, with Gboard's keys (from its own layout): arrows round Select, line start/end,
+    // Select all, Cut, Copy, Paste and Delete ----
+    /** Select is on: the arrows and line start/end stretch the selection instead of moving the cursor. */
+    private var editSelect = false
+
+    private fun openTextEditing() { mode = Mode.EDIT; editSelect = false; render() }
+
+    /** Where the selection started and where its moving end is, while Select is on (text positions). */
+    private var selAnchor = -1
+    private var selFocus = -1
+
+    private fun extracted() = currentInputConnection?.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
+
+    /** Select on: the selection starts at the cursor (or keeps the one you already have). */
+    private fun toggleSelect() {
+        editSelect = !editSelect
+        if (editSelect) {
+            val et = extracted()
+            if (et != null) { selAnchor = et.startOffset + et.selectionStart; selFocus = et.startOffset + et.selectionEnd }
+        }
+        render()
+    }
+
+    /**
+     * A cursor key. Without Select it is a plain key press (moves the cursor the way the app likes). With Select on,
+     * the selection is set directly, one character (or to the line's start / end) at a time; many text boxes ignore
+     * Shift + arrow keys sent from a keyboard app.
+     */
+    private fun editKey(code: Int) {
+        val ic = currentInputConnection ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        fun press(meta: Int) {
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta))
+        }
+        if (!editSelect) { press(0); return }
+        val et = extracted()
+        if (et == null || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            press(KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON); return
+        }
+        val text = et.text?.toString().orEmpty()
+        val off = et.startOffset
+        var f = (selFocus - off).coerceIn(0, text.length)
+        val bi = android.icu.text.BreakIterator.getCharacterInstance().apply { setText(text) }
+        f = when (code) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (f > 0) bi.preceding(f).coerceAtLeast(0) else 0
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (f < text.length) bi.following(f).let { if (it < 0) text.length else it } else text.length
+            KeyEvent.KEYCODE_MOVE_HOME -> text.lastIndexOf('\n', f - 1) + 1
+            KeyEvent.KEYCODE_MOVE_END -> text.indexOf('\n', f).let { if (it < 0) text.length else it }
+            else -> f
+        }
+        selFocus = f + off
+        ic.setSelection(selAnchor, selFocus)
+    }
+
+    private fun renderEdit() {
+        val t = theme()
+        val h = keysHeight()
+        val unit = h / 4f
+        // A key for the panel: the same look as the keyboard's keys, and it repeats while held when [repeat] is set.
+        fun editBtn(icon: Int?, label: String?, fill: Int, w: Float, rows: Float, repeat: Boolean = false, tap: () -> Unit): FrameLayout {
+            val k = key(label ?: "", w, fill, if (fill == t.accent) t.onAccent else t.fg, size = 15f, icon = icon, iconSize = 22f,
+                h = unit * rows, radius = 10) {}
+            val bg = (k.background as InsetDrawable).drawable as GradientDrawable
+            val rep = object : Runnable { override fun run() { buzz(k); tap(); ui.postDelayed(this, 70) } }
+            k.setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        buzz(v); glowOn(bg, fill); pressAnim(v, true, 0.94f); tap()
+                        if (repeat) ui.postDelayed(rep, 400)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { ui.removeCallbacks(rep); glowOff(bg, fill); pressAnim(v, false) }
+                }
+                true
+            }
+            return k
+        }
+        val selFill = if (editSelect) t.accent else t.key
+        val pad = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(0, dpf(h), 3f)
+            // ← (three rows tall) | ↑ Select ↓ | → (three rows tall); then ⇤ ⇥ below.
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+                addView(rowOf(false).apply {
+                    addView(editBtn(R.drawable.ic_arrow_left, null, t.key, 1f, 3f, repeat = true) { editKey(KeyEvent.KEYCODE_DPAD_LEFT) })
+                    addView(LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                        addView(rowOf(false).apply { addView(editBtn(R.drawable.ic_arrow_up, null, t.key, 1f, 1f, repeat = true) { editKey(KeyEvent.KEYCODE_DPAD_UP) }) })
+                        addView(rowOf(false).apply { addView(editBtn(null, "Select", selFill, 1f, 1f) { toggleSelect() }) })
+                        addView(rowOf(false).apply { addView(editBtn(R.drawable.ic_arrow_down, null, t.key, 1f, 1f, repeat = true) { editKey(KeyEvent.KEYCODE_DPAD_DOWN) }) })
+                    })
+                    addView(editBtn(R.drawable.ic_arrow_right, null, t.key, 1f, 3f, repeat = true) { editKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
+                })
+                addView(rowOf(false).apply {
+                    addView(editBtn(null, "ABC", t.mod, 1f, 1f) { editSelect = false; mode = Mode.KEYS; render() })
+                    addView(editBtn(R.drawable.ic_line_start, null, t.fn, 1f, 1f) { editKey(KeyEvent.KEYCODE_MOVE_HOME) })
+                    addView(editBtn(R.drawable.ic_line_end, null, t.fn, 1f, 1f) { editKey(KeyEvent.KEYCODE_MOVE_END) })
+                })
+            })
+        }
+        fun action(id: Int) { currentInputConnection?.performContextMenuAction(id) }
+        val side = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, dpf(h), 1.4f)
+            addView(rowOf(false).apply { addView(editBtn(null, "Select all", t.fn, 1f, 0.8f) { action(android.R.id.selectAll); editSelect = false }) })
+            addView(rowOf(false).apply { addView(editBtn(null, "Cut", t.fn, 1f, 0.8f) { action(android.R.id.cut); editSelect = false; render() }) })
+            addView(rowOf(false).apply { addView(editBtn(null, "Copy", t.fn, 1f, 0.8f) { action(android.R.id.copy); editSelect = false; render() }) })
+            addView(rowOf(false).apply { addView(editBtn(null, "Paste", t.fn, 1f, 0.8f) { action(android.R.id.paste) }) })
+            addView(rowOf(false).apply { addView(editBtn(R.drawable.ic_backspace, null, t.fn, 1f, 0.8f, repeat = true) { backspace() }) })
+        }
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(dpf(4f), 0, dpf(4f), 0)
+            addView(pad); addView(side)
+        })
+    }
+
     // ---- clipboard panel, laid out like Gboard's (measured on the phone) ----
     private var clipEdit = false
     private val clipSelected = HashSet<ClipStore.Item>()
@@ -2469,6 +2589,7 @@ class NovaService : InputMethodService() {
             Tool(R.drawable.ic_translate, "Translate") { openPanel(3) },
             Tool(R.drawable.ic_smile, "Emoji") { mode = Mode.EMOJI; render() },
             Tool(R.drawable.ic_clipboard, "Clipboard") { openClipboard() },
+            Tool(R.drawable.ic_text_edit, "Text editing") { openTextEditing() },
             Tool(R.drawable.ic_undo, "Undo") { mode = Mode.KEYS; render(); undo() },
             Tool(R.drawable.ic_more, "Theme") {
                 Prefs.p(this).edit().putInt("theme", (Prefs.theme(this) + 1) % 4).apply()
@@ -2477,8 +2598,9 @@ class NovaService : InputMethodService() {
             Tool(R.drawable.ic_keyboard, "Settings") { openSettings() })
         val grid = GridLayout(this).apply { columnCount = 3 }
         val cellW = (resources.displayMetrics.widthPixels - dp(24)) / 3
-        // Three rows fit the space between the panel's title row (46 dp) and its bottom row (48 dp).
-        val cellH = ((dpf(BAR_H + keysHeight()) - dp(46) - dp(48) - dp(8)) / 3).coerceAtLeast(dp(48))
+        // The rows fit the space between the panel's title row (46 dp) and its bottom row (48 dp).
+        val rows = (tools.size + 2) / 3
+        val cellH = ((dpf(BAR_H + keysHeight()) - dp(46) - dp(48) - dp(8)) / rows).coerceAtLeast(dp(42))
         for (tool in tools) grid.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
             background = InsetDrawable(round(t.key, 14), dp(4), dp(3), dp(4), dp(3))
