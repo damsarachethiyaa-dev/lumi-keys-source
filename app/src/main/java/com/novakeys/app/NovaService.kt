@@ -1,0 +1,2073 @@
+package com.novakeys.app
+
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import kotlin.math.abs
+
+class NovaService : InputMethodService() {
+    companion object {
+        const val ACTION_VOICE = "com.novakeys.app.VOICE"
+        // Gboard 18.5 geometry, measured on the user's Pixel 7 Pro (1440x3120, display size 476 dpi,
+        // font 0.85, so 2.975 px = 1 dp).
+        /** Screen margin beside each row beyond the half gap, in key pitches: 40 px of a 136 px pitch (46 px drawn). */
+        private const val EDGE = 0.294f
+        /** Half the 16 px gap between keys. */
+        private const val GAP_HALF = 2.69f
+        /** Key cell height: a 145 px key plus the 35 px row gap, 180 px in all. */
+        private const val ROW_H = 60.5f
+        /** Top bar (toolbar or suggestions): 138 px. */
+        private const val BAR_H = 46
+        /** Circles at both ends of the top bar: 101 px wide, 50 px from the screen edge. */
+        private const val CIRCLE = 34
+        private const val CIRCLE_MARGIN = 16.8f
+        private const val REPLY_PANEL = 2
+        private const val TAB_REPLY = 0
+        private const val TAB_HUMANISE = 1
+        private const val TAB_ADD_MORE = 2
+        private const val TAB_MEANING = 3
+        private const val TRANSLATE_PANEL = 3
+        private const val CN_STYLE = "Write natural, modern Mainland China Simplified Chinese, the way people really text on WeChat: warm, relaxed, never stiff or textbook-like."
+        private const val CHECK = " After it, add a line containing only --- and then, on the next line, a short English meaning so I can check it."
+    }
+
+    private var suggestionSpace = false
+
+    private enum class Mode { KEYS, EMOJI, EMOJI_SEARCH, CLIP, PANEL, MORE }
+
+    private class AiTab(val label: String, val instruction: String)
+    private class AiPanel(val title: String, val tabs: List<AiTab>)
+
+    /** One toolbar icon opens one panel; each tab does its own job. */
+    private val panels = listOf(
+        AiPanel("Rewrite", listOf(
+            AiTab("Professional", "Rewrite in a professional, polished tone. Keep the meaning and language."),
+            AiTab("Friendly", "Rewrite in a warm, friendly tone. Keep the meaning and language."),
+            AiTab("Casual", "Rewrite in a relaxed, casual tone. Keep the meaning and language."),
+            AiTab("Humanise", "Rewrite so it sounds natural, like a real person wrote it. Keep the meaning and language."),
+            AiTab("Shorter", "Make it shorter and clearer. Keep the meaning and language."),
+            AiTab("Longer", "Expand it with a little more useful detail. Keep the meaning and language."))),
+        AiPanel("Fix my mistakes", listOf(
+            AiTab("Fix all", "Correct all spelling, grammar and punctuation mistakes. Keep the meaning, tone and language. Change nothing else."),
+            AiTab("Spelling", "Correct spelling mistakes only. Change nothing else."),
+            AiTab("Punctuation", "Correct punctuation and capitalisation only. Change nothing else."),
+            AiTab("Clearer", "Fix the mistakes and make awkward sentences clearer. Keep the meaning and language."))),
+        AiPanel("Reply", listOf(
+            AiTab("💬 Reply", "You are helping me text someone I care about. Write the message I should send them next. Answer what they actually said. If rough notes are given, keep what I mean, fix the spelling and add a few more words. One to three short sentences. It must sound like a real person, with no cliches."),
+            AiTab("🤵 Humanise", "Rewrite my message so it sounds like a real person wrote it, not AI or a textbook. Fix the spelling. Keep what I mean and add no new facts."),
+            AiTab("✍️ Add more", "Correct the spelling and grammar in my message and expand it with more words so it feels warmer and more complete. The result must be clearly longer than my message, about two to three times, using feelings and caring phrases. Keep what I mean."),
+            AiTab("👀 Meaning", "Explain in English what this message says and its real tone, including any slang or anything they may be hinting at, in two or three short sentences."),
+            AiTab("🤖 Ask AI", "Treat the text as a question or request. Answer it directly and briefly."))),
+        AiPanel("Translate", listOf(
+            AiTab("中文", "Translate to Chinese. $CN_STYLE$CHECK"),
+            AiTab("English", "Translate to natural, everyday English, keeping the tone. The text may be Sinhala, Singlish (Sinhala written in English letters) or a mix of Sinhala and English. Output only the translation."),
+            AiTab("සිංහල", "Translate to natural, everyday Sinhala in Sinhala script, the way people really text in Sri Lanka, keeping the tone.$CHECK"),
+            AiTab("繁體", "Translate to natural, warm Traditional Chinese.$CHECK"),
+            AiTab("Pinyin", "Write this in Simplified Chinese on the first line, translating it if needed, and its pinyin with tone marks on the second line."),
+            AiTab("Japanese", "Translate to Japanese. Output only the translation."),
+            AiTab("Korean", "Translate to Korean. Output only the translation."),
+            AiTab("Spanish", "Translate to Spanish. Output only the translation."),
+            AiTab("French", "Translate to French. Output only the translation.")))
+    )
+
+    private val ui = Handler(Looper.getMainLooper())
+    private var mode = Mode.KEYS
+    private var shift = false
+    private var caps = false
+    private var symbols = false
+    private var symPage = 0
+    private val clips = ArrayDeque<String>()
+    private lateinit var root: LinearLayout
+    private lateinit var topBars: FrameLayout
+    private lateinit var body: LinearLayout
+    private lateinit var strip: LinearLayout
+    private lateinit var tool: LinearLayout
+    private var clipMgr: ClipboardManager? = null
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        val t = clipMgr?.primaryClip?.getItemAt(0)?.text?.toString()
+        if (!t.isNullOrBlank()) { clips.remove(t); clips.addFirst(t); while (clips.size > 15) clips.removeLast() }
+    }
+    private val voiceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) { i?.getStringExtra("text")?.let { type("$it ") } }
+    }
+
+    // Letter keys, so case can change in place. Rebuilding views mid-typing would drop other fingers.
+    private val charLabels = ArrayList<Pair<TextView, Char>>()
+    private var shiftIcon: ImageView? = null
+
+    // ---- theme ----
+    /**
+     * bg: keyboard and nav bar, key: letter keys, fn: shift/delete/comma/period, fg: labels, dim: hint digits,
+     * accent/onAccent: Enter and selected chips, mod/onMod: the ?123 pill, divider: lines between suggestions,
+     * apps/mic: the two circles at the ends of the top bar.
+     */
+    private data class Theme(val bg: Int, val key: Int, val fn: Int, val fg: Int, val dim: Int, val accent: Int, val onAccent: Int,
+                             val mod: Int, val onMod: Int, val divider: Int, val apps: Int, val mic: Int)
+    private fun c(s: String) = Color.parseColor(s)
+    // Dark and Light are Gboard's own colours, sampled from its keyboard on a 1440x3120 screen.
+    private fun theme() = when (Prefs.theme(this)) {
+        1 -> Theme(c("#F1F0F7"), c("#FFFFFF"), c("#DCE2F9"), c("#1A1B20"), c("#48494D"), c("#B0C6FF"), c("#1A1B20"),
+            c("#C0C6DC"), c("#1A1B20"), c("#CDCCD2"), c("#B0C6FF"), c("#FFFFFF"))
+        2 -> Theme(c("#160D28"), c("#2E1F4A"), c("#241839"), c("#FFFFFF"), c("#B7A8D6"), c("#FF8AD0"), c("#3A0B2A"),
+            c("#B7A8D6"), c("#160D28"), c("#3A2A5A"), c("#2E1F4A"), c("#2E1F4A"))
+        // AMOLED black: the user's own Gboard (black theme) on their phone. Shift, Delete, comma, period and
+        // ?123 are darker than the letters; Enter is teal with a white arrow; no circle behind the apps button.
+        3 -> Theme(c("#000000"), c("#2E2E2E"), c("#141414"), c("#FFFFFF"), c("#D5D5D5"), c("#91C9C4"), c("#FFFFFF"),
+            c("#141414"), c("#FFFFFF"), c("#2E2E2E"), c("#000000"), c("#2E2E2E"))
+        else -> Theme(c("#1A1B20"), c("#2F3036"), c("#45464C"), c("#F1F0F7"), c("#CACAD1"), c("#D9E2FF"), c("#1A1B20"),
+            c("#A4ABC1"), c("#1A1B20"), c("#3C3D41"), c("#2F3036"), c("#2F3036"))
+    }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dpf(v: Float) = (v * resources.displayMetrics.density).toInt()
+    private fun round(color: Int, r: Int) = GradientDrawable().apply { cornerRadius = dp(r).toFloat(); setColor(color) }
+    private val keyFont: Typeface by lazy { Typeface.create("google-sans", Typeface.NORMAL) }
+
+    override fun onCreate() {
+        super.onCreate()
+        clipMgr = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipMgr?.addPrimaryClipChangedListener(clipListener)
+        val f = IntentFilter(ACTION_VOICE)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(voiceReceiver, f, RECEIVER_NOT_EXPORTED) else registerReceiver(voiceReceiver, f)
+        Words.load(this)
+        Thread { SinhalaWords.load(this) }.start()
+    }
+
+    override fun onDestroy() {
+        clipMgr?.removePrimaryClipChangedListener(clipListener)
+        unregisterReceiver(voiceReceiver)
+        super.onDestroy()
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        if (restarting && (mode == Mode.PANEL || mode == Mode.MORE)) return
+        val cls = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
+        mode = Mode.KEYS; shift = false; caps = false; symPage = 0; suggestionSpace = false
+        // Number, phone and date fields open on the digits page.
+        symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
+        setInputView(onCreateInputView())
+        refreshState()
+    }
+
+    override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candStart: Int, candEnd: Int) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candStart, candEnd)
+        // The app ended the Singlish word (cursor moved, text sent): start a new one.
+        if (latinBuf.isNotEmpty() && candStart < 0) latinBuf = ""
+        refreshState()
+    }
+
+    /** Stay a normal keyboard in landscape instead of taking over the whole screen. */
+    override fun onEvaluateFullscreenMode() = false
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        hidePreview(null)
+        closeAlts(false)
+        finishSinhala()
+        UserWords.save(this)
+        super.onFinishInputView(finishingInput)
+    }
+
+    // ---- top of the keyboard ----
+    override fun onCreateInputView(): View {
+        val t = theme()
+        // 20 dp under the last row of keys, as Gboard on the phone: 6 dp of the key cell plus 14 dp here.
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(t.bg); setPadding(0, 0, 0, dp(14)) }
+        colorNavBar(t)
+
+        // One bar, like Gboard: an apps circle on the left, a mic circle on the right, and between them
+        // either the tools or the word suggestions.
+        topBars = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(BAR_H)) }
+        // Clean bar: the grid button on the left, the four tools spread across the rest (no mic).
+        val sideRoom = dpf(CIRCLE_MARGIN + CIRCLE)
+        tool = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(sideRoom, 0, dpf(CIRCLE_MARGIN), 0)
+            // Only the four tools used most; everything else is in the Tools panel behind the grid button.
+            addView(tile(R.drawable.ic_ask) { openPanel(2) })
+            addView(tile(R.drawable.ic_rewrite) { openPanel(0) })
+            addView(tile(R.drawable.ic_translate) { openPanel(3) })
+            addView(tile(R.drawable.ic_clipboard) { mode = if (mode == Mode.CLIP) Mode.KEYS else Mode.CLIP; render() })
+        }
+        topBars.addView(tool, FrameLayout.LayoutParams(-1, -1))
+        // Word slots start under the circles' inner half.
+        strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpf(CIRCLE_MARGIN + CIRCLE - 8f), 0, dpf(CIRCLE_MARGIN), 0)
+        }
+        topBars.addView(strip, FrameLayout.LayoutParams(-1, -1))
+        // The grid button opens the Tools panel, like Gboard's.
+        topBars.addView(circle(R.drawable.ic_apps, t.apps, Gravity.START, 24f) { mode = Mode.MORE; render() })
+        root.addView(topBars)
+
+        body = GlideBody(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(body)
+        render()
+        return root
+    }
+
+    /** The nav bar under the keyboard takes the keyboard colour, with dark buttons on a light keyboard. */
+    private fun colorNavBar(t: Theme) {
+        val w = window?.window ?: return
+        @Suppress("DEPRECATION")
+        w.navigationBarColor = t.bg
+        val light = Color.luminance(t.bg) > 0.5f
+        if (Build.VERSION.SDK_INT >= 30) {
+            val flag = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            w.insetsController?.setSystemBarsAppearance(if (light) flag else 0, flag)
+        } else if (Build.VERSION.SDK_INT >= 26) {
+            @Suppress("DEPRECATION")
+            val v = w.decorView
+            @Suppress("DEPRECATION")
+            v.systemUiVisibility = if (light) v.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                else v.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+        }
+    }
+
+    private fun tile(icon: Int, click: () -> Unit): FrameLayout {
+        val t = theme()
+        return FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+            addView(ImageView(context).apply {
+                setImageResource(icon)
+                setColorFilter(toolTint(t))
+                layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+            })
+            setOnClickListener { buzz(this); click() }
+        }
+    }
+
+    /** Gboard draws its toolbar icons dimmer than the key labels: about 60% of the way from the background. */
+    private fun toolTint(t: Theme): Int {
+        fun mix(a: Int, b: Int) = (b + (a - b) * 0.6f).toInt()
+        return Color.rgb(mix(Color.red(t.fg), Color.red(t.bg)), mix(Color.green(t.fg), Color.green(t.bg)), mix(Color.blue(t.fg), Color.blue(t.bg)))
+    }
+
+    private fun circle(icon: Int, fill: Int, side: Int, iconDp: Float, click: () -> Unit) = ImageView(this).apply {
+        val t = theme()
+        setImageResource(icon); setColorFilter(t.fg)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        val pad = dpf((CIRCLE - iconDp) / 2)
+        setPadding(pad, pad, pad, pad)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) }
+        layoutParams = FrameLayout.LayoutParams(dp(CIRCLE), dp(CIRCLE), side or Gravity.CENTER_VERTICAL).apply {
+            marginStart = dpf(CIRCLE_MARGIN); marginEnd = dpf(CIRCLE_MARGIN)
+        }
+        setOnClickListener { buzz(this); click() }
+    }
+
+    private fun noSuggestions(): Boolean {
+        val noSuggest = ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
+        return isPassword() || isAddressField() || noSuggest
+    }
+
+    /** Tools show in an empty box or where there is nothing to suggest; otherwise the word suggestions do. */
+    private fun toolsShown(): Boolean {
+        if (noSuggestions()) return true
+        // Typing Sinhala: the row shows the Singlish choices while a word is in progress, the tools otherwise.
+        if (sinhalaOn()) return if (wijeOn()) sinhalaPrefix().isEmpty() else latinBuf.isEmpty()
+        val ic = currentInputConnection ?: return true
+        return textBefore(1).isEmpty() && ic.getTextAfterCursor(1, 0).isNullOrEmpty()
+    }
+
+    // Every read of the app's text waits for that app (WhatsApp and so on) to answer, and key presses queue
+    // behind it. So each refresh reads the text before the cursor once and the helpers share it.
+    private var textBeforeCache: String? = null
+    private fun textBefore(n: Int): String {
+        textBeforeCache?.let { return if (it.length > n) it.substring(it.length - n) else it }
+        return currentInputConnection?.getTextBeforeCursor(n, 0)?.toString().orEmpty()
+    }
+
+    // ---- suggestion row ----
+    private fun isPassword(): Boolean {
+        val type = currentInputEditorInfo?.inputType ?: return false
+        val variation = type and InputType.TYPE_MASK_VARIATION
+        return when (type and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+    }
+
+    private fun currentPrefix(): String = textBefore(32).takeLastWhile { it.isLetter() || it == '\'' }
+
+    private fun updateStrip() {
+        if (!::strip.isInitialized) return
+        val showTools = toolsShown()
+        tool.visibility = if (showTools) View.VISIBLE else View.GONE
+        strip.visibility = if (showTools) View.GONE else View.VISIBLE
+        if (showTools) { strip.removeAllViews(); return }
+        if (sinhalaOn()) { sinhalaStrip(); return }
+        // While typing a word, suggestions are worked out in the background; the row updates when they are
+        // ready, so a key press never waits for the dictionary.
+        if (!(glideAlts.isNotEmpty() && glideStillThere())) {
+            val prefix = currentPrefix()
+            if (prefix.isNotEmpty() && cachedSuggestions(prefix) == null) { suggestLater(prefix); return }
+        }
+        strip.removeAllViews()
+        val t = theme()
+        val prefix = currentPrefix()
+        // Like Gboard: the word as typed (tap it to keep your spelling), then the best guess in the middle,
+        // shown in bold when space will put it in for you, then the next guess.
+        val words: List<String>
+        var bold = -1
+        if (glideAlts.isNotEmpty() && glideStillThere()) {
+            // Right after glide typing: the other words it might have been. Tapping one swaps it in.
+            words = glideAlts.take(3)
+        } else if (prefix.isEmpty()) {
+            val upper = shift || caps
+            // Between words: guess the next one from the last two words, like Gboard.
+            val (p, p2) = prevWords()
+            val base = if (p == null) Words.DEFAULTS else Words.predict(p, p2)
+            words = base.map { w -> if (upper && w != "I") w.replaceFirstChar { it.uppercaseChar() } else w }
+        } else {
+            val r = suggestionsFor(prefix)
+            words = listOf(prefix) + r.words.map { Words.matchCase(prefix, it) }
+            if (r.autocorrect != null && autocorrectAllowed()) bold = 1
+        }
+        for (i in 0 until 3) {
+            if (i > 0) strip.addView(View(this).apply {
+                setBackgroundColor(t.divider)
+                layoutParams = LinearLayout.LayoutParams(dp(1), dp(24))
+            })
+            val w = words.getOrNull(i)
+            strip.addView(TextView(this).apply {
+                text = w.orEmpty(); textSize = 18.5f; setTextColor(t.fg); gravity = Gravity.CENTER
+                typeface = if (i == bold) Typeface.create(keyFont, Typeface.BOLD) else keyFont; maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+                if (w != null) setOnClickListener {
+                    buzz(this)
+                    if (glideAlts.isNotEmpty() && glideStillThere()) swapGlide(w) else pickWord(w, keepTyped = i == 0 && prefix.isNotEmpty())
+                }
+            })
+        }
+    }
+
+    // ---- glide typing: slide across the letters, lift to type the word ----
+    /** Other words the last glide could have been; shown in the suggestion row until you type on. */
+    private var glideAlts: List<String> = emptyList()
+    /** Exactly what the last glide put in the text (with its leading space, if any, and trailing space). */
+    private var glideCommitted = ""
+    private var glideLead = ""
+
+    private fun glideStillThere(): Boolean {
+        if (glideCommitted.isEmpty()) return false
+        val before = currentInputConnection?.getTextBeforeCursor(glideCommitted.length, 0)?.toString()
+        return before == glideCommitted
+    }
+
+    private fun swapGlide(word: String) {
+        val ic = currentInputConnection ?: return
+        val text = "$glideLead$word "
+        ic.beginBatchEdit(); ic.deleteSurroundingText(glideCommitted.length, 0); ic.commitText(text, 1); ic.endBatchEdit()
+        glideCommitted = text
+        glideAlts = emptyList()
+        suggestionSpace = true
+    }
+
+    private fun glideAllowed() = mode == Mode.KEYS && !symbols && Prefs.glide(this) && !noSuggestions() && !sinhalaOn()
+
+    /** Centres of the letter keys, in [body] coordinates, and the key width. */
+    private fun letterCentres(): Pair<Map<Char, android.graphics.PointF>, Float> {
+        val out = HashMap<Char, android.graphics.PointF>()
+        val bodyLoc = IntArray(2); body.getLocationInWindow(bodyLoc)
+        var keyW = 1f
+        for ((label, ch) in charLabels) {
+            val key = label.parent as? View ?: continue
+            val loc = IntArray(2); key.getLocationInWindow(loc)
+            val drawnW = key.width - key.paddingLeft - key.paddingRight
+            keyW = drawnW.toFloat().coerceAtLeast(keyW)
+            out[ch] = android.graphics.PointF(loc[0] - bodyLoc[0] + key.paddingLeft + drawnW / 2f,
+                loc[1] - bodyLoc[1] + key.height / 2f)
+        }
+        return out to keyW
+    }
+
+    /** Evenly spaced points along a polyline, so paths of any speed can be compared. */
+    private fun resample(pts: List<android.graphics.PointF>, n: Int): List<android.graphics.PointF> {
+        if (pts.size < 2) return List(n) { pts.firstOrNull() ?: android.graphics.PointF() }
+        var total = 0f
+        for (i in 1 until pts.size) total += kotlin.math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+        if (total == 0f) return List(n) { pts[0] }
+        val step = total / (n - 1)
+        val out = ArrayList<android.graphics.PointF>(n); out.add(pts[0])
+        var acc = 0f; var i = 1; var prev = pts[0]
+        while (i < pts.size && out.size < n) {
+            val cur = pts[i]
+            val seg = kotlin.math.hypot(cur.x - prev.x, cur.y - prev.y)
+            if (acc + seg >= step && seg > 0f) {
+                val t = (step - acc) / seg
+                val np = android.graphics.PointF(prev.x + t * (cur.x - prev.x), prev.y + t * (cur.y - prev.y))
+                out.add(np); prev = np; acc = 0f
+            } else { acc += seg; prev = cur; i++ }
+        }
+        while (out.size < n) out.add(pts.last())
+        return out
+    }
+
+    /** Best words for a glide path, best first. */
+    private fun decodeGlide(path: List<android.graphics.PointF>): List<String> {
+        val (centres, keyW) = letterCentres()
+        if (centres.isEmpty() || path.size < 2) return emptyList()
+        fun near(p: android.graphics.PointF, r: Float) =
+            centres.filter { kotlin.math.hypot(it.value.x - p.x, it.value.y - p.y) < r * keyW }.keys
+        val first = near(path.first(), 1.1f).ifEmpty { near(path.first(), 1.8f) }
+        val last = near(path.last(), 1.1f).ifEmpty { near(path.last(), 1.8f) }
+        val n = 40
+        val user = resample(path, n)
+        val prev = prevWords().first
+        val scored = ArrayList<Pair<String, Float>>()
+        for ((form, letters, logf) in Words.glideCandidates(first, last, prev)) {
+            // The ideal path visits each letter's key centre once (double letters count once).
+            val pts = ArrayList<android.graphics.PointF>()
+            for (c in letters) { val p = centres[c] ?: break; if (pts.isEmpty() || pts.last() != p) pts.add(p) }
+            if (pts.size < 2 && letters.length > 1) continue
+            // Quick prune: every letter must lie close to the finger's path.
+            if (pts.any { k -> user.none { kotlin.math.hypot(it.x - k.x, it.y - k.y) < 1.3f * keyW } }) continue
+            val ideal = resample(pts, n)
+            var dist = 0f
+            for (i in 0 until n) dist += kotlin.math.hypot(user[i].x - ideal[i].x, user[i].y - ideal[i].y)
+            dist /= n * keyW
+            scored.add(form to (-7f * dist + 0.35f * logf))
+        }
+        return scored.sortedByDescending { it.second }.take(4).map { it.first }
+    }
+
+    /** Types the glided word, with a space before it if needed, and offers the runners-up. */
+    private fun commitGlide(words: List<String>) {
+        val ic = currentInputConnection ?: return
+        if (words.isEmpty()) return
+        val up = shift || caps
+        val cased = words.map { if (caps) it.uppercase() else if (up && !it.startsWith("I")) it.replaceFirstChar { c -> c.uppercaseChar() } else it }
+        val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        glideLead = if (before.isNotEmpty() && !before[0].isWhitespace()) " " else ""
+        noteWord(cased[0])
+        val text = "$glideLead${cased[0]} "
+        ic.commitText(text, 1)
+        glideCommitted = text
+        glideAlts = cased.drop(1)
+        suggestionSpace = true
+        lastCorrection = null
+        if (shift && !caps) { shift = false; refreshCase() }
+        updateStrip()
+    }
+
+    /** The key area: passes taps to the keys, but takes over a slide that starts on a letter. */
+    private inner class GlideBody(ctx: Context) : LinearLayout(ctx) {
+        private val path = ArrayList<android.graphics.PointF>()
+        private var downX = 0f
+        private var downY = 0f
+        private var onLetter = false
+        private var gliding = false
+        private val trail = android.graphics.Path()
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE; strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+
+        init { setWillNotDraw(false) }
+
+        private fun letterAt(x: Float, y: Float): Boolean {
+            val bodyLoc = IntArray(2); getLocationInWindow(bodyLoc)
+            return charLabels.any { (label, _) ->
+                val key = label.parent as? View ?: return@any false
+                val loc = IntArray(2); key.getLocationInWindow(loc)
+                val l = loc[0] - bodyLoc[0]; val t = loc[1] - bodyLoc[1]
+                x >= l && x < l + key.width && y >= t && y < t + key.height
+            }
+        }
+
+        /** The finger that started the gesture; a glide only ever follows this finger. */
+        private var downId = -1
+        /** Two-thumb typing: once a second finger lands, this gesture is taps, never a glide. */
+        private var multiTouch = false
+
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x; downY = e.y; gliding = false; multiTouch = false
+                    downId = e.getPointerId(0)
+                    onLetter = glideAllowed() && letterAt(e.x, e.y)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
+                MotionEvent.ACTION_MOVE -> {
+                    val i = e.findPointerIndex(downId)
+                    // Holding for accents keeps the slide for the popup instead.
+                    if (i >= 0 && onLetter && !gliding && !multiTouch && altPopup == null && e.pointerCount == 1 &&
+                        kotlin.math.hypot(e.getX(i) - downX, e.getY(i) - downY) > dp(30)) {
+                        gliding = true
+                        hidePreview(null)
+                        path.clear(); path.add(android.graphics.PointF(downX, downY)); path.add(android.graphics.PointF(e.getX(i), e.getY(i)))
+                        rebuildTrail()
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!gliding) return false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    for (h in 0 until e.historySize) path.add(android.graphics.PointF(e.getHistoricalX(h), e.getHistoricalY(h)))
+                    path.add(android.graphics.PointF(e.x, e.y))
+                    rebuildTrail()
+                }
+                MotionEvent.ACTION_UP -> {
+                    gliding = false
+                    val words = decodeGlide(path)
+                    path.clear(); trail.reset(); invalidate()
+                    commitGlide(words)
+                }
+                MotionEvent.ACTION_CANCEL -> { gliding = false; path.clear(); trail.reset(); invalidate() }
+            }
+            return true
+        }
+
+        private fun rebuildTrail() {
+            trail.reset()
+            path.forEachIndexed { i, p -> if (i == 0) trail.moveTo(p.x, p.y) else trail.lineTo(p.x, p.y) }
+            invalidate()
+        }
+
+        override fun dispatchDraw(canvas: android.graphics.Canvas) {
+            super.dispatchDraw(canvas)
+            if (!trail.isEmpty) {
+                val t = theme()
+                paint.color = t.accent; paint.alpha = 200; paint.strokeWidth = dp(6).toFloat()
+                canvas.drawPath(trail, paint)
+            }
+        }
+    }
+
+    /** The two words before the one being typed, or nulls at the start of a sentence. */
+    private fun prevWords(): Pair<String?, String?> {
+        val before = textBefore(80).dropLast(currentPrefix().length)
+        val trimmed = before.trimEnd()
+        if (trimmed.isEmpty() || trimmed.last() in ".!?\n") return null to null
+        val tokens = trimmed.split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }
+        // Only words separated by spaces count; punctuation like a comma still keeps the phrase.
+        return tokens.lastOrNull() to tokens.getOrNull(tokens.size - 2)
+    }
+
+    /** Learns the word that was just finished (before a space, punctuation or a tapped suggestion). */
+    private fun noteWord(word: String) {
+        if (!learningAllowed() || word.isBlank() || sinhalaOn()) return
+        val (p, p2) = prevWords()
+        // A capital you chose (not the start of a sentence) is remembered, so names keep it: "Kasun".
+        val asWritten = if (p != null && word.firstOrNull()?.isUpperCase() == true) word else null
+        UserWords.note(this, p, word, p2, asWritten)
+    }
+
+    /** Never learn from password boxes, boxes without suggestions, or boxes an app marks private (incognito). */
+    private fun learningAllowed(): Boolean {
+        if (noSuggestions()) return false
+        val opts = currentInputEditorInfo?.imeOptions ?: 0
+        return Build.VERSION.SDK_INT < 26 || (opts and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
+    }
+
+    private fun pickWord(word: String, keepTyped: Boolean = false) {
+        val ic = currentInputConnection ?: return
+        // Tapping your own spelling teaches it, so it is not corrected next time.
+        if (keepTyped) { Prefs.learn(this, word); learnedCache = null }
+        noteWord(word)
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(currentPrefix().length, 0)
+        ic.commitText("$word ", 1)
+        ic.endBatchEdit()
+        suggestionSpace = true
+        lastCorrection = null
+    }
+
+    // ---- spelling correction ----
+    private var lastSuggestFor: String? = null
+    private var lastSuggest: Words.Result? = null
+    private var learnedCache: Set<String>? = null
+    private fun learned() = learnedCache ?: Prefs.learned(this).also { learnedCache = it }
+
+    /** Suggestions for the word being typed; reused until the word changes. */
+    private fun suggestionsFor(prefix: String): Words.Result {
+        cachedSuggestions(prefix)?.let { return it }
+        val (p, p2) = prevWords()
+        val r = Words.suggest(prefix, learned(), prev = p, prev2 = p2)
+        lastSuggestFor = "$p2 $p|$prefix"; lastSuggest = r
+        return r
+    }
+
+    private fun cachedSuggestions(prefix: String): Words.Result? {
+        val (p, p2) = prevWords()
+        return if ("$p2 $p|$prefix" == lastSuggestFor) lastSuggest else null
+    }
+
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var pendingSuggest: String? = null
+
+    /** Works out suggestions on a background thread, then refreshes the row if you are still on that word. */
+    private fun suggestLater(prefix: String) {
+        val (p, p2) = prevWords()
+        val key = "$p2 $p|$prefix"
+        if (pendingSuggest == key) return
+        pendingSuggest = key
+        val learned = learned()
+        worker.execute {
+            val t0 = System.nanoTime()
+            val r = Words.suggest(prefix, learned, prev = p, prev2 = p2)
+            android.util.Log.d("LumiPerf", "suggest (background) ${(System.nanoTime() - t0) / 100_000 / 10.0} ms")
+            ui.post {
+                if (pendingSuggest != key) return@post
+                pendingSuggest = null
+                lastSuggestFor = key; lastSuggest = r
+                refreshState()
+            }
+        }
+    }
+
+    /** The word space changed, and what you had typed, so Delete can put your spelling back. */
+    private var lastCorrection: Pair<String, String>? = null
+    /** A word you put back with Delete; it is left alone until you type another word. */
+    private var rejected: String? = null
+
+    private fun autocorrectAllowed(): Boolean {
+        if (!Prefs.autocorrect(this) || noSuggestions() || sinhalaOn()) return false
+        return ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
+    }
+
+    /** Before a space or punctuation: swaps a typo for the bold suggestion, as Gboard does. */
+    private fun autocorrectWord() {
+        if (!autocorrectAllowed()) return
+        val ic = currentInputConnection ?: return
+        val prefix = currentPrefix()
+        if (prefix.length < 2 || prefix.equals(rejected, ignoreCase = true)) return
+        // Not in the middle of a word.
+        val after = ic.getTextAfterCursor(1, 0)?.toString().orEmpty()
+        if (after.isNotEmpty() && (after[0].isLetter() || after[0] == '\'')) return
+        val fix = suggestionsFor(prefix).autocorrect ?: return
+        val word = Words.matchCase(prefix, fix)
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(prefix.length, 0)
+        ic.commitText(word, 1)
+        ic.endBatchEdit()
+        lastCorrection = prefix to word
+    }
+
+    /** Delete right after a correction puts back what you typed, and remembers it as your word. */
+    private fun undoCorrection(): Boolean {
+        val (typed, word) = lastCorrection ?: return false
+        lastCorrection = null
+        val ic = currentInputConnection ?: return false
+        val before = ic.getTextBeforeCursor(word.length + 2, 0)?.toString() ?: return false
+        val tail = before.takeLastWhile { !it.isLetterOrDigit() && it != '\'' }
+        if (tail.length > 2 || !before.dropLast(tail.length).endsWith(word)) return false
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(word.length + tail.length, 0)
+        ic.commitText(typed, 1)
+        ic.endBatchEdit()
+        rejected = typed
+        Prefs.learn(this, typed); learnedCache = null; lastSuggestFor = null
+        return true
+    }
+
+    /** Runs after every text or cursor change: automatic capitals and fresh suggestions. */
+    private fun refreshState() {
+        if (!::body.isInitialized) return
+        val started = System.nanoTime()
+        // One read of the app's text for the whole refresh (see textBefore).
+        textBeforeCache = currentInputConnection?.getTextBeforeCursor(120, 0)?.toString().orEmpty()
+        try {
+            if (mode == Mode.KEYS && !symbols && !caps && !sinhalaOn()) {
+                // Automatic capitals worked out from that text, rather than asking the app again.
+                val type = currentInputEditorInfo?.inputType ?: 0
+                val capFlags = type and (InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_CAP_WORDS or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+                val before = textBeforeCache.orEmpty()
+                shift = capFlags != 0 && android.text.TextUtils.getCapsMode(before, before.length, capFlags) != 0
+            }
+            // A word you put back with Delete stays yours until you start another word.
+            val p = currentPrefix()
+            if (rejected != null && p.length == 1 && !p.equals(rejected, ignoreCase = true)) rejected = null
+            refreshCase()
+            updateStrip()
+        } finally {
+            textBeforeCache = null
+        }
+        android.util.Log.d("LumiPerf", "refresh ${(System.nanoTime() - started) / 100_000 / 10.0} ms")
+    }
+
+    private fun refreshCase() {
+        val up = (shift || caps) && !symbols
+        for ((label, ch) in charLabels) label.text = if (up) ch.uppercaseChar().toString() else ch.toString()
+        shiftIcon?.setImageResource(if (caps) R.drawable.ic_caps else if (shift) R.drawable.ic_shift_on else R.drawable.ic_shift)
+    }
+
+    // ---- keys ----
+    /** One key: label or icon, an optional corner hint, and press feedback. */
+    /** Key cell height for the chosen keyboard height. */
+    private fun rowH() = ROW_H * when (Prefs.height(this)) { 0 -> 0.88f; 2 -> 1.12f; else -> 1f }
+    private fun numberRowOn() = Prefs.numberRow(this)
+    /** Height of the key area, so panels, emoji and clipboard keep the keyboard the same size. */
+    private fun keysHeight() = rowH() * (4f + if (numberRowOn()) 0.8f else 0f)
+
+    private fun key(label: String = "", w: Float = 1f, fill: Int = theme().key, fg: Int = theme().fg,
+                    hint: String? = null, radius: Int = 7, size: Float = 26.5f, icon: Int? = null, iconSize: Float = 24f,
+                    preview: (() -> String)? = null, edgeL: Float = 0f, edgeR: Float = 0f,
+                    alts: (() -> List<String>)? = null, h: Float = rowH(), hold: (() -> Unit)? = null, tap: () -> Unit): FrameLayout {
+        val t = theme()
+        val bg = round(fill, radius)
+        // The whole cell is touchable and only the drawn key is inset, so gaps between keys are not dead zones.
+        val pitch = resources.displayMetrics.widthPixels / (10f + 2 * EDGE)
+        val pl = dpf(GAP_HALF) + (edgeL * pitch).toInt()
+        val pr = dpf(GAP_HALF) + (edgeR * pitch).toInt()
+        val pv = (dp(6) * h / ROW_H).toInt()
+        return FrameLayout(this).apply {
+            background = InsetDrawable(bg, pl, pv, pr, pv)
+            setPadding(pl, pv, pr, pv)
+            layoutParams = LinearLayout.LayoutParams(0, dpf(h), w + edgeL + edgeR)
+            if (icon != null) addView(ImageView(context).apply {
+                setImageResource(icon); setColorFilter(fg)
+                layoutParams = FrameLayout.LayoutParams(dpf(iconSize), dpf(iconSize), Gravity.CENTER)
+            }) else addView(TextView(context).apply {
+                text = label; textSize = size; setTextColor(fg); gravity = Gravity.CENTER; typeface = keyFont
+                includeFontPadding = false
+                if (label == "," || label == ".") setPadding(0, dp(10), 0, 0)
+                layoutParams = FrameLayout.LayoutParams(-1, -1)
+            })
+            // Hint digit as on the phone: 3.7 dp from the top and 2.7 dp from the right of the key.
+            if (hint != null) addView(TextView(context).apply {
+                text = hint; textSize = 13.7f; setTextColor(t.dim); typeface = keyFont
+                layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, 0, dpf(1.75f), 0) }
+            })
+            // The buzz fires the moment your finger lands (below), like Gboard, not when it lifts.
+            var longFired = false
+            val longRun = Runnable {
+                if (hold != null) { longFired = true; buzz(this); hidePreview(this); hold(); return@Runnable }
+                val options = alts?.invoke().orEmpty()
+                if (options.isNotEmpty()) { longFired = true; buzz(this); hidePreview(this); showAlts(this, options) }
+            }
+            // The key you pressed is the key you get: it types when your finger lifts, even if a fast tap drifted
+            // onto the next key (a normal click would drop it). Holding opens the popup instead.
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        longFired = false
+                        buzz(v)
+                        bg.setColor(pressedColor(fill))
+                        pressAnim(v, true)
+                        preview?.let { showPreview(v, it()) }
+                        if (alts != null || hold != null) ui.postDelayed(longRun, 350)
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (longFired) { moveAlts(e.rawX); return@setOnTouchListener true }
+                        if (e.x < -v.width || e.y < -v.height || e.x > 2 * v.width || e.y > 2 * v.height) ui.removeCallbacks(longRun)
+                    }
+                    MotionEvent.ACTION_CANCEL -> { ui.removeCallbacks(longRun); bg.setColor(fill); pressAnim(v, false); hidePreview(v); closeAlts(false) }
+                    MotionEvent.ACTION_UP -> {
+                        ui.removeCallbacks(longRun); bg.setColor(fill); pressAnim(v, false); hidePreview(v)
+                        if (longFired) { closeAlts(true); Haptics.keyRelease(this@NovaService, v) } else tap()
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /** Space bar: tap for a space, or slide left and right to move the cursor. */
+    private fun spaceKey(w: Float): FrameLayout {
+        val t = theme()
+        val k = key(if (sinhalaOn()) "සිංහල" else "", w, t.key, toolTint(t), size = 14f) {}
+        val bg = (k.background as InsetDrawable).drawable as GradientDrawable
+        var startX = 0f
+        var lastX = 0f
+        var moved = false
+        k.setOnClickListener(null)
+        k.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { startX = e.x; lastX = e.x; moved = false; buzz(v); bg.setColor(pressedColor(t.key)); pressAnim(v, true, 0.96f) }
+                MotionEvent.ACTION_MOVE -> {
+                    if (abs(e.x - startX) > dp(14)) moved = true
+                    if (moved && abs(e.x - lastX) >= dp(12)) {
+                        sendDownUpKeyEvents(if (e.x > lastX) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
+                        lastX = e.x
+                        buzz(v)
+                    }
+                }
+                MotionEvent.ACTION_UP -> { bg.setColor(t.key); pressAnim(v, false); if (!moved) space() }
+                MotionEvent.ACTION_CANCEL -> { bg.setColor(t.key); pressAnim(v, false) }
+            }
+            true
+        }
+        return k
+    }
+
+    private var lastSpaceAt = 0L
+
+    /** A quick second space becomes ". ", as on other phone keyboards. */
+    private fun space() {
+        if (searchInput(" ")) return
+        finishSinhala()
+        val ic = currentInputConnection ?: return
+        val now = System.currentTimeMillis()
+        val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        val type = currentInputEditorInfo?.inputType ?: 0
+        val plainText = (type and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT && !isPassword() && !isAddressField()
+        if (plainText && now - lastSpaceAt < 800 && before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(1, 0)
+            ic.commitText(". ", 1)
+            ic.endBatchEdit()
+            lastSpaceAt = 0L
+        } else {
+            autocorrectWord()
+            noteWord(currentPrefix())
+            val fixed = lastCorrection
+            typeChar(" ")
+            lastCorrection = fixed
+            lastSpaceAt = now
+        }
+    }
+
+    private fun isAddressField(): Boolean {
+        val type = currentInputEditorInfo?.inputType ?: return false
+        if ((type and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return false
+        val v = type and InputType.TYPE_MASK_VARIATION
+        return v == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || v == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS || v == InputType.TYPE_TEXT_VARIATION_URI
+    }
+
+    /** "," normally, but "@" in email fields and "/" in web address fields. */
+    private fun commaSlot(): String {
+        val type = currentInputEditorInfo?.inputType ?: return ","
+        if ((type and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return ","
+        return when (type and InputType.TYPE_MASK_VARIATION) {
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> "@"
+            InputType.TYPE_TEXT_VARIATION_URI -> "/"
+            else -> ","
+        }
+    }
+
+    /** The Enter icon shows what Enter will do: search, send, or a new line. */
+    private fun enterIcon(): Int {
+        val info = currentInputEditorInfo
+        if (!enterActs(info)) return R.drawable.ic_enter
+        return when (enterAction(info)) {
+            EditorInfo.IME_ACTION_SEARCH -> R.drawable.ic_search
+            EditorInfo.IME_ACTION_SEND -> R.drawable.ic_send
+            else -> R.drawable.ic_enter
+        }
+    }
+
+    private fun pressedColor(fill: Int): Int {
+        val fg = theme().fg
+        val a = 0.3f
+        fun mix(x: Int, y: Int) = (x + (y - x) * a).toInt()
+        return Color.rgb(mix(Color.red(fill), Color.red(fg)), mix(Color.green(fill), Color.green(fg)), mix(Color.blue(fill), Color.blue(fg)))
+    }
+
+    // ---- letter bubble shown above a pressed key ----
+    private var previewOwner: View? = null
+    private val previewText by lazy { TextView(this).apply { textSize = 30f; gravity = Gravity.CENTER; typeface = keyFont } }
+    private val previewPopup by lazy {
+        PopupWindow(previewText).apply { isClippingEnabled = false; isTouchable = false; animationStyle = 0 }
+    }
+
+    private fun showPreview(v: View, label: String) {
+        if (!v.isAttachedToWindow) return
+        val t = theme()
+        previewText.text = label
+        previewText.setTextColor(t.fg)
+        previewText.background = round(pressedColor(t.key), 12)
+        val drawnW = v.width - v.paddingLeft - v.paddingRight
+        val drawnH = v.height - v.paddingTop - v.paddingBottom
+        val w = drawnW + dp(10)
+        val h = drawnH + dp(14)
+        val loc = IntArray(2)
+        v.getLocationInWindow(loc)
+        val x = (loc[0] + v.paddingLeft - dp(5)).coerceIn(0, (resources.displayMetrics.widthPixels - w).coerceAtLeast(0))
+        val y = loc[1] + v.paddingTop - h - dp(2)
+        previewOwner = v
+        if (previewPopup.isShowing) previewPopup.update(x, y, w, h)
+        else {
+            previewPopup.width = w
+            previewPopup.height = h
+            previewPopup.showAtLocation(v, Gravity.NO_GRAVITY, x, y)
+        }
+        // The bubble pops up from the key: grows from 70% and fades in.
+        previewText.pivotX = w / 2f; previewText.pivotY = h.toFloat()
+        previewText.scaleX = 0.7f; previewText.scaleY = 0.7f; previewText.alpha = 0.3f
+        previewText.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(90)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
+
+    /** Typing feel: a key sinks a little under your finger and springs back when you let go. */
+    private fun pressAnim(v: View, down: Boolean, scale: Float = 0.9f) {
+        v.animate().cancel()
+        if (down) v.animate().scaleX(scale).scaleY(scale).setDuration(45)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        else v.animate().scaleX(1f).scaleY(1f).setDuration(170)
+            .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
+    }
+
+    /** With fast two-thumb typing, only the key that last opened the bubble may close it. */
+    private fun hidePreview(v: View?) {
+        if (v != null && v !== previewOwner) return
+        previewOwner = null
+        if (previewPopup.isShowing) previewPopup.dismiss()
+    }
+
+    // ---- hold a key for more characters (accents, the digit, punctuation) ----
+    private var altPopup: PopupWindow? = null
+    private var altCells: List<TextView> = emptyList()
+    private var altOptions: List<String> = emptyList()
+    private var altIndex = 0
+    private var altLeft = 0
+    private var altCellW = 1
+
+    private fun showAlts(v: View, options: List<String>) {
+        if (!v.isAttachedToWindow) return
+        closeAlts(false)
+        val t = theme()
+        val drawnW = v.width - v.paddingLeft - v.paddingRight
+        val drawnH = v.height - v.paddingTop - v.paddingBottom
+        altCellW = drawnW
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = round(pressedColor(t.key), 12)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        altCells = options.map { o ->
+            TextView(this).apply {
+                text = o; textSize = 24f; gravity = Gravity.CENTER; typeface = keyFont; setTextColor(t.fg)
+                layoutParams = LinearLayout.LayoutParams(drawnW, drawnH)
+            }.also { row.addView(it) }
+        }
+        altOptions = options
+        val w = drawnW * options.size + dp(8)
+        val h = drawnH + dp(8)
+        val loc = IntArray(2)
+        v.getLocationInWindow(loc)
+        val screenW = resources.displayMetrics.widthPixels
+        // The first option sits right above the key; the row grows to the right, or left near the edge.
+        altLeft = (loc[0] + v.paddingLeft - dp(4)).coerceIn(0, (screenW - w).coerceAtLeast(0))
+        val y = loc[1] + v.paddingTop - h - dp(4)
+        val keyLoc = IntArray(2); v.getLocationOnScreen(keyLoc)
+        altScreenOffset = keyLoc[0] - loc[0]
+        altPopup = PopupWindow(row, w, h).apply { isClippingEnabled = false; isTouchable = false; animationStyle = 0
+            showAtLocation(v, Gravity.NO_GRAVITY, altLeft, y) }
+        // Start on the option above the finger.
+        selectAlt(((keyLoc[0] + v.width / 2 - altScreenOffset - altLeft - dp(4)) / altCellW).coerceIn(0, options.lastIndex))
+    }
+
+    private var altScreenOffset = 0
+
+    private fun selectAlt(i: Int) {
+        val t = theme()
+        altIndex = i
+        altCells.forEachIndexed { k, c ->
+            c.background = if (k == i) round(t.accent, 8) else null
+            c.setTextColor(if (k == i) t.onAccent else t.fg)
+        }
+    }
+
+    private fun moveAlts(rawX: Float) {
+        if (altPopup == null || altCells.isEmpty()) return
+        val i = ((rawX - altScreenOffset - altLeft - dp(4)) / altCellW).toInt().coerceIn(0, altCells.lastIndex)
+        if (i != altIndex) selectAlt(i)
+    }
+
+    /** Closes the popup; [commit] types the chosen character. */
+    private fun closeAlts(commit: Boolean) {
+        val p = altPopup ?: return
+        altPopup = null
+        p.dismiss()
+        if (commit) altOptions.getOrNull(altIndex)?.let { o ->
+            typeChar(o)
+            if (shift && !caps && o.length == 1 && o[0].isLetter()) { shift = false; refreshCase() }
+        }
+    }
+
+    /** Extra characters for a held letter: its digit first (as before), then accented forms. */
+    private val accents = mapOf(
+        'a' to "àáâäæãåā", 'c' to "çćč", 'e' to "èéêëēėę", 'i' to "îïíīįì", 'n' to "ñń", 'o' to "ôöòóœøōõ",
+        's' to "ßśš", 'u' to "ûüùúū", 'y' to "ÿý", 'z' to "žźż", 'l' to "ł", 'g' to "ğ", 'd' to "ď", 'r' to "ř", 't' to "ť")
+
+    private fun altsFor(c: Char, digit: String?): List<String> {
+        val up = (shift || caps) && !symbols
+        val list = ArrayList<String>()
+        if (digit != null) list.add(digit)
+        accents[c]?.forEach { a -> list.add(if (up) a.uppercase() else a.toString()) }
+        return list
+    }
+
+    /**
+     * The same keyboard haptic Gboard uses. Android plays it as keyboard feedback, so it follows the
+     * phone's own "keyboard vibration" setting. Measured on this phone it gives the identical click
+     * (keyboard usage, click at 0.62 strength) for every key, including held Delete repeats.
+     */
+    private fun buzz(v: View) = Haptics.keyTap(this, v)
+
+    private fun rowOf(padded: Boolean = true) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+        if (padded) setPadding(dpf(12.8f), 0, dpf(12.8f), 0)
+    }
+
+    private fun render() {
+        hidePreview(null)
+        body.removeAllViews()
+        charLabels.clear()
+        shiftIcon = null
+        topBars.visibility = if (mode == Mode.PANEL || mode == Mode.MORE || mode == Mode.EMOJI || mode == Mode.EMOJI_SEARCH) View.GONE else View.VISIBLE
+        when (mode) {
+            Mode.KEYS -> renderKeys()
+            Mode.EMOJI -> renderEmoji()
+            Mode.EMOJI_SEARCH -> renderEmojiSearch()
+            Mode.CLIP -> renderClips()
+            Mode.PANEL -> renderPanel()
+            Mode.MORE -> renderMore()
+        }
+        refreshState()
+    }
+
+    private fun renderKeys() {
+        val t = theme()
+        val r1: String; val r2: String; val r3: String
+        when {
+            !symbols -> { r1 = "qwertyuiop"; r2 = "asdfghjkl"; r3 = "zxcvbnm" }
+            symPage == 0 -> { r1 = "1234567890"; r2 = "@#\$%&-+()/"; r3 = "*\"':;!?" }
+            else -> { r1 = "~`|^_=<>{}"; r2 = "[]\\€£¥°•√π"; r3 = "×÷©®™¶∆" }
+        }
+        // Optional number row, as in Gboard's settings; the corner digits then go away.
+        val numbers = numberRowOn() && !symbols
+        if (numbers) body.addView(rowOf(false).apply {
+            "1234567890".forEachIndexed { i, d ->
+                addView(key(d.toString(), 1f, t.key, size = 21f, preview = { d.toString() }, h = rowH() * 0.8f,
+                    edgeL = if (i == 0) EDGE else 0f, edgeR = if (i == 9) EDGE else 0f) { typeChar(d.toString()) })
+            }
+        })
+        if (wijeOn() && !symbols) renderWijesekara() else renderLetterRows(r1, r2, r3)
+        body.addView(rowOf(false).apply {
+            addView(key(if (symbols) "ABC" else "?123", 1.5f, t.mod, t.onMod, size = 18f, radius = 24, edgeL = EDGE) { finishSinhala(); symbols = !symbols; symPage = 0; render() })
+            val slot = commaSlot()
+            addView(key(slot, 1f, t.fn, size = 20f, preview = { slot }) { typeChar(slot) })
+            // With Sinhala on, this is the language key (hold for emoji); otherwise the emoji key.
+            if (Prefs.sinhala(this@NovaService) != 0) addView(languageKey())
+            else addView(key(w = 1f, fill = t.key, icon = R.drawable.ic_smile, iconSize = 20.7f) { mode = Mode.EMOJI; render() })
+            addView(spaceKey(4f))
+            addView(key(".", 1f, t.fn, size = 20f, preview = { "." },
+                alts = { listOf("?", "!", ",", "'", "\"", ":", ";", "-", "@", "#") }) { typeChar(".") })
+            addView(key(w = 1.5f, fill = t.accent, fg = t.onAccent, radius = 24, icon = enterIcon(), edgeR = EDGE) { enter() })
+        })
+    }
+
+    private fun renderLetterRows(r1: String, r2: String, r3: String) {
+        val t = theme()
+        // Keys on the ends also own the empty margin beside them, so nothing near the edge is missed.
+        body.addView(rowOf(false).apply {
+            r1.forEachIndexed { i, ch ->
+                addView(ch(ch, null,
+                    if (i == 0) EDGE else 0f, if (i == r1.lastIndex) EDGE else 0f, digit = if (!symbols) ((i + 1) % 10).toString() else null))
+            }
+        })
+        val r2Edge = if (symbols) EDGE else EDGE + 0.5f
+        body.addView(rowOf(false).apply {
+            r2.forEachIndexed { i, ch -> addView(ch(ch, null, if (i == 0) r2Edge else 0f, if (i == r2.lastIndex) r2Edge else 0f)) }
+        })
+        body.addView(rowOf(false).apply {
+            if (symbols) addView(key(if (symPage == 0) "=\\<" else "?123", 1.5f, t.fn, size = 18f, edgeL = EDGE) { symPage = 1 - symPage; render() })
+            else {
+                val k = key(w = 1.5f, fill = t.fn, icon = R.drawable.ic_shift, iconSize = 21.7f, edgeL = EDGE) {
+                    if (caps) { caps = false; shift = false } else if (shift) caps = true else shift = true
+                    refreshCase()
+                }
+                shiftIcon = k.getChildAt(0) as ImageView
+                addView(k)
+            }
+            r3.forEach { addView(ch(it, null)) }
+            addView(delKey(EDGE))
+        })
+    }
+
+    private fun currentLabel(c: Char) = if ((shift || caps) && !symbols) c.uppercaseChar().toString() else c.toString()
+
+    private fun ch(c: Char, hint: String?, edgeL: Float = 0f, edgeR: Float = 0f, digit: String? = hint): FrameLayout {
+        val hasAlts = digit != null || (!symbols && c in accents)
+        val k = key(c.toString(), hint = hint, preview = { currentLabel(c) }, edgeL = edgeL, edgeR = edgeR,
+            alts = if (hasAlts) ({ altsFor(c, digit) }) else null) {
+            typeChar(currentLabel(c))
+            if (shift && !caps) { shift = false; refreshCase() }
+        }
+        charLabels.add((k.getChildAt(0) as TextView) to c)
+        return k
+    }
+
+    private fun delKey(edgeR: Float = 0f): FrameLayout {
+        val fill = theme().fn
+        val k = key(w = 1.5f, fill = fill, icon = R.drawable.ic_backspace, iconSize = 21.3f, edgeR = edgeR) {}
+        val bg = (k.background as InsetDrawable).drawable as GradientDrawable
+        val rep = object : Runnable { override fun run() { buzz(k); backspace(); ui.postDelayed(this, 60) } }
+        // Slide left from Delete to select whole words (one more per step), then let go to erase them.
+        var startX = 0f
+        var swiping = false
+        var words = 0
+        var cursor = -1
+        var snapshot = ""
+        k.setOnClickListener(null)
+        k.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = e.x; swiping = false; words = 0
+                    bg.setColor(pressedColor(fill)); pressAnim(v, true); buzz(v); backspace(); ui.postDelayed(rep, 400)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = startX - e.x
+                    if (!swiping && dx > dp(24)) {
+                        swiping = true; ui.removeCallbacks(rep); cursor = cursorPos()
+                        snapshot = currentInputConnection?.getTextBeforeCursor(1000, 0)?.toString().orEmpty()
+                    }
+                    if (swiping && cursor >= 0) {
+                        val n = ((dx - dp(24)) / dp(28)).toInt().coerceAtLeast(0) + if (dx > dp(24)) 1 else 0
+                        if (n != words) {
+                            words = n
+                            val start = cursor - charsForWords(snapshot, n)
+                            currentInputConnection?.setSelection(start, cursor)
+                            buzz(v)
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    bg.setColor(fill); pressAnim(v, false); ui.removeCallbacks(rep)
+                    // Letting go after holding Delete gets Gboard's release tick.
+                    if (!swiping && e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime > 400) Haptics.keyRelease(this, v)
+                    if (swiping && cursor >= 0) {
+                        val ic = currentInputConnection
+                        if (words > 0 && e.actionMasked == MotionEvent.ACTION_UP) ic?.commitText("", 1)
+                        else ic?.setSelection(cursor, cursor)
+                    }
+                    swiping = false
+                }
+            }
+            true
+        }
+        return k
+    }
+
+    /** Where the cursor is in the whole text, or -1 if the app does not say. */
+    private fun cursorPos(): Int {
+        val et = currentInputConnection?.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return -1
+        return if (et.selectionStart < 0) -1 else et.startOffset + et.selectionStart
+    }
+
+    /** Characters covered by the last [n] words before the cursor, with the spaces after each word. */
+    private fun charsForWords(before: String, n: Int): Int {
+        if (n <= 0) return 0
+        var i = before.length
+        repeat(n) {
+            while (i > 0 && before[i - 1].isWhitespace()) i--
+            while (i > 0 && !before[i - 1].isWhitespace()) i--
+        }
+        return before.length - i
+    }
+
+    // ---- emoji panel, laid out like Gboard's (measured on the user's phone) ----
+    /** 0 = emoji, 1 = text faces (:-) tab). */
+    private var emojiPage = 0
+    private var emojiQuery = ""
+    private var searchBox: TextView? = null
+    private var searchResults: LinearLayout? = null
+
+    private fun mixC(a: Int, b: Int, f: Float): Int {
+        fun m(x: Int, y: Int) = (x + (y - x) * f).toInt()
+        return Color.rgb(m(Color.red(a), Color.red(b)), m(Color.green(a), Color.green(b)), m(Color.blue(a), Color.blue(b)))
+    }
+
+    /** Emoji cell: 9 per row with 6 dp at each side, 46.9 dp tall; the emoji itself about 34 dp. */
+    private fun emojiCell(e: String, w: Int): TextView = TextView(this).apply {
+        text = e; gravity = Gravity.CENTER
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 29.5f)
+        layoutParams = GridLayout.LayoutParams().apply { width = w; height = dpf(46.9f) }
+        setOnClickListener { buzz(this); type(e); Prefs.useEmoji(this@NovaService, e) }
+    }
+
+    private fun roundIcon(icon: Int, fill: Int, tint: Int, size: Int, click: () -> Unit) = ImageView(this).apply {
+        setImageResource(icon); setColorFilter(tint)
+        val pad = (size - dp(22)) / 2
+        setPadding(pad, pad, pad, pad)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) }
+        layoutParams = LinearLayout.LayoutParams(size, size)
+        setOnClickListener { buzz(this); click() }
+    }
+
+    /** Delete for the emoji screens: tap to delete, hold to keep deleting. */
+    private fun plainDelete(tint: Int): FrameLayout = FrameLayout(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(56), -1)
+        addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_backspace); setColorFilter(tint)
+            layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+        })
+        val rep = object : Runnable { override fun run() { buzz(this@apply); backspace(); ui.postDelayed(this, 60) } }
+        setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { buzz(v); backspace(); ui.postDelayed(rep, 400) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> ui.removeCallbacks(rep)
+            }
+            true
+        }
+    }
+
+    private fun renderEmoji() {
+        val t = theme()
+        val panel = mixC(t.key, t.fg, 0.04f)
+        val cellW = (resources.displayMetrics.widthPixels - dp(12)) / 9
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(panel) }
+
+        // Top row: back, Search, category icons (current one in a grey circle).
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(44))
+        }
+        top.addView(roundIcon(R.drawable.ic_back, t.key, t.fg, dp(34)) { mode = Mode.KEYS; render() })
+        top.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = round(t.key, 17); setPadding(dp(10), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(dp(109), dp(34)).apply { setMargins(dp(8), 0, dp(4), 0) }
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_search); setColorFilter(mixC(t.key, t.fg, 0.7f))
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+            })
+            addView(TextView(context).apply {
+                text = "Search"; textSize = 15f; typeface = keyFont; setTextColor(mixC(t.key, t.fg, 0.7f)); setPadding(dp(6), 0, 0, 0)
+            })
+            setOnClickListener { buzz(this); emojiQuery = ""; mode = Mode.EMOJI_SEARCH; render() }
+        })
+        val catRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+            addView(catRow)
+        })
+        wrap.addView(top)
+
+        val sv = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dpf(325f)); isVerticalScrollBarEnabled = false }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), 0, dp(6), dp(8)) }
+        sv.addView(col)
+        val headerColor = mixC(panel, t.fg, 0.6f)
+        val catIcons = ArrayList<ImageView>()
+        val headers = ArrayList<View>()
+        val catIconRes = listOf(R.drawable.ic_smile, R.drawable.ic_cat_person, R.drawable.ic_cat_heart, R.drawable.ic_cat_paw,
+            R.drawable.ic_cat_food, R.drawable.ic_cat_activity, R.drawable.ic_cat_objects, R.drawable.ic_cat_symbols)
+        val selFill = mixC(t.key, t.fg, 0.27f)
+        fun select(i: Int) = catIcons.forEachIndexed { k, v ->
+            (v.background as GradientDrawable).setColor(if (k == i) selFill else Color.TRANSPARENT)
+            v.setColorFilter(if (k == i) t.fg else mixC(panel, t.fg, 0.65f))
+        }
+
+        if (emojiPage == 0) {
+            val sections = ArrayList<Triple<Int, String, List<String>>>()
+            val recent = Prefs.recentEmoji(this)
+            if (recent.isNotEmpty()) sections.add(Triple(R.drawable.ic_recent, "Recent Emoji", recent))
+            Emoji.categories.forEachIndexed { i, c -> sections.add(Triple(catIconRes[i], c.name, c.items)) }
+            sections.forEachIndexed { si, (icon, title, items) ->
+                val header = TextView(this).apply {
+                    text = title; textSize = 13f; typeface = keyFont; setTextColor(headerColor)
+                    setPadding(dp(6), dp(8), 0, dp(4))
+                }
+                headers.add(header); col.addView(header)
+                col.addView(GridLayout(this).apply { columnCount = 9; items.forEach { addView(emojiCell(it, cellW)) } })
+                catRow.addView(roundIcon(icon, Color.TRANSPARENT, t.fg, dp(34)) {
+                    sv.smoothScrollTo(0, headers[si].top); select(si)
+                }.apply { (layoutParams as LinearLayout.LayoutParams).setMargins(dp(4), 0, dp(5), 0) }.also { catIcons.add(it) })
+            }
+            select(0)
+            // The circle follows the section you scroll to.
+            sv.setOnScrollChangeListener { _, _, y, _, _ ->
+                val i = headers.indexOfLast { it.top <= y + dp(8) }.coerceAtLeast(0)
+                select(i)
+            }
+        } else {
+            val faces = GridLayout(this).apply { columnCount = 3 }
+            val faceW = (resources.displayMetrics.widthPixels - dp(12)) / 3
+            for (f in Emoji.emoticons) faces.addView(TextView(this).apply {
+                text = f; textSize = 16f; gravity = Gravity.CENTER; setTextColor(t.fg); maxLines = 1
+                layoutParams = GridLayout.LayoutParams().apply { width = faceW; height = dp(52) }
+                setOnClickListener { buzz(this); type(f) }
+            })
+            col.addView(faces)
+        }
+        wrap.addView(sv)
+        body.addView(wrap)
+
+        // Bottom row: ABC, the emoji and :-) tabs as pills, Delete.
+        val labelColor = mixC(t.bg, t.fg, 0.7f)
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(t.bg)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46))
+            addView(TextView(context).apply {
+                text = "ABC"; textSize = 19f; typeface = keyFont; setTextColor(labelColor); gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(64), -1)
+                setOnClickListener { buzz(this); mode = Mode.KEYS; render() }
+            })
+            fun pill(page: Int, icon: Int?, label: String?) = FrameLayout(context).apply {
+                val on = emojiPage == page
+                background = round(if (on) mixC(t.key, t.fg, 0.11f) else mixC(t.bg, t.fg, 0.1f), 19)
+                layoutParams = LinearLayout.LayoutParams(dp(80), dp(38)).apply { setMargins(dp(3), 0, dp(3), 0) }
+                val tint = if (on) t.fg else mixC(t.bg, t.fg, 0.45f)
+                if (icon != null) addView(ImageView(context).apply {
+                    setImageResource(icon); setColorFilter(tint)
+                    layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+                }) else addView(TextView(context).apply {
+                    text = label; textSize = 15f; setTextColor(tint); gravity = Gravity.CENTER
+                    layoutParams = FrameLayout.LayoutParams(-1, -1)
+                })
+                setOnClickListener { buzz(this); emojiPage = page; render() }
+            }
+            addView(pill(0, R.drawable.ic_smile, null))
+            addView(pill(1, null, ":-)"))
+            addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+            addView(plainDelete(labelColor))
+        })
+    }
+
+    /** Emoji search: what you type goes into the search box, and matching emoji show above the keys. */
+    private fun renderEmojiSearch() {
+        val t = theme()
+        val panel = mixC(t.key, t.fg, 0.04f)
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(panel); setPadding(dp(6), 0, dp(6), 0)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(44))
+            addView(roundIcon(R.drawable.ic_back, t.key, t.fg, dp(34)) { mode = Mode.EMOJI; render() })
+            addView(TextView(context).apply {
+                textSize = 16f; typeface = keyFont; gravity = Gravity.CENTER_VERTICAL
+                background = round(t.key, 17); setPadding(dp(14), 0, dp(14), 0)
+                layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply { setMargins(dp(8), 0, 0, 0) }
+            }.also { searchBox = it })
+        })
+        body.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; setBackgroundColor(panel)
+            layoutParams = LinearLayout.LayoutParams(-1, dpf(50f))
+            addView(LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(6), 0, dp(6), 0) }.also { searchResults = it })
+        })
+        renderKeys()
+        updateEmojiSearch()
+    }
+
+    private fun updateEmojiSearch() {
+        val t = theme()
+        searchBox?.apply {
+            text = if (emojiQuery.isEmpty()) "Search emoji" else "$emojiQuery|"
+            setTextColor(if (emojiQuery.isEmpty()) mixC(t.key, t.fg, 0.6f) else t.fg)
+        }
+        val row = searchResults ?: return
+        row.removeAllViews()
+        val cellW = (resources.displayMetrics.widthPixels - dp(12)) / 9
+        val found = if (emojiQuery.isBlank()) Prefs.recentEmoji(this) else Emoji.search(emojiQuery)
+        if (found.isEmpty() && emojiQuery.isNotBlank()) row.addView(TextView(this).apply {
+            text = "No emoji found"; textSize = 14f; setTextColor(mixC(t.key, t.fg, 0.6f)); gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, 0, 0); layoutParams = LinearLayout.LayoutParams(-2, -1)
+        })
+        for (e in found) row.addView(emojiCell(e, cellW).apply { layoutParams = LinearLayout.LayoutParams(cellW, -1) })
+    }
+
+    // ---- Sinhala: Singlish (phonetic) and Wijesekara ----
+    private fun sinhalaOn() = Prefs.lang(this) == 1 && !isPassword()
+    private fun singlishOn() = sinhalaOn() && Prefs.sinhala(this) == 1
+    private fun wijeOn() = sinhalaOn() && Prefs.sinhala(this) == 2
+    /** The Singlish letters of the word being typed; shown in the app as Sinhala (underlined) until committed. */
+    private var latinBuf = ""
+    private var wijeShift = false
+    /** Wijesekara: a kombuva (ෙ) typed before its consonant waits here for that consonant. */
+    private var kombuPending: String? = null
+
+    /** Singlish letters build the word; anything else first commits it. Returns true when the key was used. */
+    private fun singlishType(s: String): Boolean {
+        if (!singlishOn() || mode != Mode.KEYS || symbols) return false
+        if (s.length == 1 && (s[0] in 'a'..'z' || s[0] in 'A'..'Z')) {
+            latinBuf += s
+            showComposing(Sinhala.fromSinglish(latinBuf))
+            updateStrip()
+            mixedLater()
+            return true
+        }
+        commitSinglish()
+        return false
+    }
+
+    /** What the app shows underlined for the word in progress. */
+    private var composingShown = ""
+    private fun showComposing(text: String) { composingShown = text; currentInputConnection?.setComposingText(text, 1) }
+
+    /** English or Sinhala, and the choices for the row, for the word being typed (worked out in the background). */
+    private var mixedFor: String? = null
+    private var mixedResult: SinhalaWords.Mixed? = null
+
+    /** The script of the word before this one: 0 none, 1 English, 2 Sinhala. It tips close calls. */
+    private fun prevScript(): Int {
+        val before = currentInputConnection?.getTextBeforeCursor(60, 0)?.toString().orEmpty()
+        val ch = before.dropLast(composingShown.length).trimEnd().lastOrNull() ?: return 0
+        return when { ch in '඀'..'෿' -> 2; ch.isLetter() -> 1; else -> 0 }
+    }
+
+    private fun mixedLater() {
+        val buf = latinBuf
+        val ps = prevScript()
+        worker.execute {
+            val r = SinhalaWords.mixed(buf, ps)
+            ui.post {
+                if (latinBuf != buf) return@post
+                mixedFor = buf; mixedResult = r
+                // Show the word as it will go in: Sinhala, or the English word as you typed it.
+                if (composingShown != r.default) showComposing(r.default)
+                updateStrip()
+            }
+        }
+    }
+
+    /** Puts the word in: [text] if given, else the best choice (Sinhala or English), and learns it. */
+    private fun commitSinglish(text: String? = null) {
+        if (latinBuf.isEmpty()) return
+        val ic = currentInputConnection
+        val out = text ?: (if (mixedFor == latinBuf) mixedResult?.default else null)
+            ?: SinhalaWords.mixed(latinBuf, prevScript()).default
+        ic?.setComposingText(out, 1)
+        ic?.finishComposingText()
+        if (learningAllowed()) UserWords.note(this, null, out)
+        latinBuf = ""; composingShown = ""; mixedFor = null; mixedResult = null
+    }
+
+    private fun singlishBackspace(): Boolean {
+        if (latinBuf.isEmpty()) return false
+        latinBuf = latinBuf.dropLast(1)
+        val ic = currentInputConnection
+        if (latinBuf.isEmpty()) { ic?.setComposingText("", 1); ic?.finishComposingText(); composingShown = "" }
+        else { showComposing(Sinhala.fromSinglish(latinBuf)); mixedLater() }
+        updateStrip()
+        return true
+    }
+
+    /** One Wijesekara key: handles the kombuva typed before its consonant, and ෙ+ා → ො, ෙ+් → ේ, ෙ+ෟ → ෞ. */
+    private fun wijeType(s: String) {
+        val ic = currentInputConnection ?: return
+        if (s == "ෙ") {
+            if (kombuPending == "ෙ") kombuPending = "ෛ"
+            else { kombuPending?.let { ic.commitText(it, 1) }; kombuPending = "ෙ" }
+            return
+        }
+        val k = kombuPending
+        if (k != null) {
+            kombuPending = null
+            if (Sinhala.isConsonant(s)) { ic.commitText(s + k, 1); afterWije(); return }
+            ic.commitText(k, 1)
+        }
+        val join = Sinhala.kombuJoins[s]
+        if (join != null && ic.getTextBeforeCursor(1, 0)?.toString() == "ෙ") {
+            ic.beginBatchEdit(); ic.deleteSurroundingText(1, 0); ic.commitText(join, 1); ic.endBatchEdit()
+        } else ic.commitText(s, 1)
+        afterWije()
+    }
+
+    private fun afterWije() { if (wijeShift) { wijeShift = false; render() } }
+
+    /** Sinhala letters just before the cursor (the Wijesekara word being typed). */
+    private fun sinhalaPrefix(): String = textBefore(30).takeLastWhile { it in '඀'..'෿' || it == '‍' }
+
+    private fun wijeStrip(t: Theme) {
+        val prefix = sinhalaPrefix()
+        val words = SinhalaWords.complete(prefix)
+        for (i in 0 until 3) {
+            if (i > 0) strip.addView(View(this).apply {
+                setBackgroundColor(t.divider); layoutParams = LinearLayout.LayoutParams(dp(1), dp(24))
+            })
+            val w = words.getOrNull(i)
+            strip.addView(TextView(this).apply {
+                text = w.orEmpty(); textSize = 18.5f; setTextColor(t.fg); gravity = Gravity.CENTER; maxLines = 1; typeface = keyFont
+                layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+                if (w != null) setOnClickListener {
+                    buzz(this)
+                    val ic = currentInputConnection
+                    ic?.beginBatchEdit(); ic?.deleteSurroundingText(sinhalaPrefix().length, 0); ic?.commitText("$w ", 1); ic?.endBatchEdit()
+                    if (learningAllowed()) UserWords.note(this@NovaService, null, w)
+                    suggestionSpace = true
+                }
+            })
+        }
+    }
+
+    /**
+     * The row while typing in සිං: what space will put in (bold, Sinhala or English), then the other language, then
+     * more Sinhala words. In Wijesekara: Sinhala words that start with what you typed.
+     */
+    private fun sinhalaStrip() {
+        strip.removeAllViews()
+        val t = theme()
+        if (wijeOn()) { wijeStrip(t); return }
+        if (latinBuf.isEmpty()) return
+        val choices = if (mixedFor == latinBuf && mixedResult != null) mixedResult!!.choices
+            else listOf(Sinhala.fromSinglish(latinBuf), latinBuf)
+        for (i in 0 until 3) {
+            if (i > 0) strip.addView(View(this).apply {
+                setBackgroundColor(t.divider); layoutParams = LinearLayout.LayoutParams(dp(1), dp(24))
+            })
+            val w = choices.getOrNull(i)
+            strip.addView(TextView(this).apply {
+                text = w.orEmpty(); textSize = 18.5f; setTextColor(t.fg); gravity = Gravity.CENTER; maxLines = 1
+                typeface = if (i == 0) Typeface.create(keyFont, Typeface.BOLD) else keyFont
+                layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+                if (w != null) setOnClickListener {
+                    buzz(this); commitSinglish(w); currentInputConnection?.commitText(" ", 1); suggestionSpace = true
+                }
+            })
+        }
+    }
+
+    /** Ends any Sinhala word in progress, e.g. before switching language or leaving the box. */
+    private fun finishSinhala() {
+        commitSinglish()
+        kombuPending?.let { currentInputConnection?.commitText(it, 1) }
+        kombuPending = null
+    }
+
+    private fun switchLanguage() {
+        finishSinhala()
+        Prefs.setLang(this, 1 - Prefs.lang(this))
+        wijeShift = false; shift = false; caps = false
+        render()
+    }
+
+    /** The key between comma and space: EN / සිං, hold for emoji. Only when Sinhala is turned on. */
+    private fun languageKey(): FrameLayout {
+        val t = theme()
+        return key(if (Prefs.lang(this) == 1) "සිං" else "EN", 1f, t.key, size = 16f,
+            hold = { finishSinhala(); mode = Mode.EMOJI; render() }) { switchLanguage() }
+    }
+
+    /** Wijesekara letter rows; vowel signs show on a dotted circle so they can be read on the key. */
+    private fun renderWijesekara() {
+        val t = theme()
+        val rows = if (wijeShift) Sinhala.wijeShiftRows else Sinhala.wijeRows
+        fun wk(s: String, edgeL: Float = 0f, edgeR: Float = 0f, w: Float = 1f) =
+            key(if (Sinhala.isSign(s)) "◌$s" else s, w, t.key, size = 22f, preview = { s }, edgeL = edgeL, edgeR = edgeR) { wijeType(s) }
+        for (r in 0..1) body.addView(rowOf(false).apply {
+            rows[r].forEachIndexed { i, s -> addView(wk(s, if (i == 0) EDGE else 0f, if (i == rows[r].lastIndex) EDGE else 0f)) }
+        })
+        body.addView(rowOf(false).apply {
+            val sh = key(w = 1f, fill = if (wijeShift) t.accent else t.fn, fg = if (wijeShift) t.onAccent else t.fg,
+                icon = R.drawable.ic_shift, iconSize = 21.7f, edgeL = EDGE) { wijeShift = !wijeShift; render() }
+            addView(sh)
+            rows[2].forEach { addView(wk(it)) }
+            addView(delKey(EDGE).apply { (layoutParams as LinearLayout.LayoutParams).weight = 1f + EDGE })
+        })
+    }
+
+    /** In emoji search, letters go into the search box instead of the app. */
+    private fun searchInput(s: String?): Boolean {
+        if (mode != Mode.EMOJI_SEARCH) return false
+        emojiQuery = if (s == null) emojiQuery.dropLast(1) else (emojiQuery + s.lowercase()).take(30)
+        updateEmojiSearch()
+        return true
+    }
+
+    private fun renderClips() {
+        val t = theme()
+        val sv = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dpf(keysHeight() - rowH())) }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (clips.isEmpty()) col.addView(TextView(this).apply { text = "Copy some text and it will appear here."; setTextColor(t.dim); setPadding(dp(16), dp(12), dp(16), dp(12)) })
+        for (s in clips) col.addView(TextView(this).apply {
+            text = s.take(120); setTextColor(t.fg); textSize = 15f; maxLines = 2
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = round(t.key, 12)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(3), dp(12), dp(3)) }
+            setOnClickListener { buzz(this); type(s) }
+        })
+        sv.addView(col)
+        body.addView(sv)
+        body.addView(rowOf().apply {
+            addView(key("ABC", 1.5f, t.mod, t.onMod, size = 18f, radius = 24) { mode = Mode.KEYS; render() })
+            addView(key("Clear", 1.5f, t.fn, size = 15f) { clips.clear(); render() })
+            addView(key("", 5.5f) { type(" ") })
+            addView(delKey())
+        })
+    }
+
+    // ---- AI panels ----
+    private var panelIdx = 0
+    private var tabIdx = 0
+    private var requestId = 0L
+    private var draft = ""
+    private var theirs: String? = null
+    private var copied: String? = null
+    private var sourceUsesSelection = false
+    private var clipboardApproved = false
+    private var beforeLen = 0
+    private var afterLen = 0
+    private val results = HashMap<String, Result<String>>()
+    private var undoOut: String? = null
+    private var undoIn: String? = null
+
+    private class Feeling(val label: String, val tone: String)
+
+    private val feelings = listOf(
+        Feeling("🥰 Sweet", "loving and affectionate, sweet but not cheesy"),
+        Feeling("😊 Happy", "cheerful, happy and excited"),
+        Feeling("😘 Flirty", "playful, teasing and flirty, but tasteful"),
+        Feeling("😂 Funny", "light-hearted and funny, with gentle teasing"),
+        Feeling("🥺 Miss you", "missing them, soft and longing"),
+        Feeling("🤗 Comfort", "caring and comforting: acknowledge how they feel first, listen, with no lecturing or quick fixes"),
+        Feeling("😔 Sorry", "sincerely apologetic: take responsibility, with no excuses and no blaming them"),
+        Feeling("😢 Sad", "honest and gentle about feeling sad or hurt, without guilt-tripping"),
+        Feeling("😡 Angry", "honestly upset and firm: say calmly what bothered me, with no insults, threats or name-calling")
+    )
+    private val languages = listOf("Auto", "中文", "EN")
+
+    private fun feelingIdx() = Prefs.p(this).getInt("feeling", 0).coerceIn(0, feelings.lastIndex)
+    private fun languageIdx() = Prefs.p(this).getInt("replyLang", 0).coerceIn(0, languages.lastIndex)
+
+    private fun chip(label: String, on: Boolean, height: Int, click: () -> Unit): TextView {
+        val t = theme()
+        return TextView(this).apply {
+            text = label; textSize = 14f; gravity = Gravity.CENTER; typeface = keyFont
+            setTextColor(if (on) t.onAccent else t.fg)
+            background = round(if (on) t.accent else t.key, 10)
+            setPadding(dp(14), 0, dp(14), 0)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(height)).apply { rightMargin = dp(8) }
+            setOnClickListener { buzz(this); click() }
+        }
+    }
+
+    private fun chipRow(labels: List<String>, selected: Int, height: Int, pick: (Int) -> Unit): HorizontalScrollView {
+        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(2), 0, dp(6)) }
+        labels.forEachIndexed { i, l -> row.addView(chip(l, i == selected, height) { pick(i) }) }
+        scroll.addView(row)
+        // Keep the selected chip in view; its position is only known after layout.
+        if (selected > 2) scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                v.removeOnLayoutChangeListener(this)
+                v.post { scroll.scrollTo(row.getChildAt(selected).left - dp(8), 0) }
+            }
+        })
+        return scroll
+    }
+
+    /** Text to send to the AI, and whether copied text is waiting for your OK first. */
+    private class PanelInput(val text: String?, val needsApproval: Boolean = false, val shown: String? = null)
+
+    private fun fromCopied(wrap: (String) -> String = { it }): PanelInput {
+        val c = copied
+        return when {
+            c.isNullOrBlank() -> PanelInput(null)
+            !clipboardApproved -> PanelInput(null, needsApproval = true)
+            else -> PanelInput(wrap(c), shown = "Copied: $c")
+        }
+    }
+
+    private fun replyText(message: String, notes: String) =
+        "Their message:\n$message" + if (notes.isBlank()) "" else "\n\nWhat I want to say (rough notes):\n$notes"
+
+    private fun panelInput(): PanelInput {
+        val h = theirs
+        if (panelIdx != REPLY_PANEL) return when {
+            draft.isNotBlank() -> PanelInput(draft)
+            h != null -> PanelInput(h, shown = "Them: $h")
+            else -> fromCopied()
+        }
+        return when (tabIdx) {
+            TAB_REPLY -> when {
+                h != null -> PanelInput(replyText(h, draft), shown = "Them: $h")
+                draft.isNotBlank() -> PanelInput(replyText(draft, ""), shown = "Replying to: $draft")
+                else -> fromCopied { replyText(it, "") }
+            }
+            TAB_HUMANISE, TAB_ADD_MORE -> if (draft.isBlank()) PanelInput(null) else PanelInput(draft)
+            TAB_MEANING -> when {
+                h != null -> PanelInput(h, shown = "Them: $h")
+                draft.isNotBlank() -> PanelInput(draft)
+                else -> fromCopied()
+            }
+            else -> if (draft.isNotBlank()) PanelInput(draft) else fromCopied()
+        }
+    }
+
+    private fun usesFeeling() = panelIdx == REPLY_PANEL && tabIdx <= TAB_ADD_MORE
+
+    private fun instructionFor(): String {
+        val base = panels[panelIdx].tabs[tabIdx].instruction
+        if (!usesFeeling()) return base
+        val language = when (languageIdx()) {
+            1 -> "$CN_STYLE$CHECK"
+            2 -> "Write natural, everyday English, the way people really text. Output only the message."
+            else -> {
+                // Decided here rather than by the AI, which sometimes answered English text in Chinese.
+                val basis = if (tabIdx == TAB_REPLY) theirs ?: draft.ifBlank { copied.orEmpty() } else draft
+                if (basis.any { it in '一'..'鿿' }) "$CN_STYLE$CHECK"
+                else "Write in the same language as ${if (tabIdx == TAB_REPLY) "their message" else "my message"}, in natural everyday words. Output only the message."
+            }
+        }
+        val honest = "Never invent events, accusations, reasons or plans that are not in the text you were given. Adding feelings and caring words is fine."
+        return "$base Feeling to convey: ${feelings[feelingIdx()].tone}. $honest $language"
+    }
+
+    private fun openAccessSettings() {
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun panelFrame(title: String, tabs: View?, content: View, actions: List<View>, headerExtra: View? = null) {
+        val t = theme()
+        val frame = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, dpf(BAR_H + keysHeight()))
+            setPadding(dp(12), dp(6), dp(12), 0)
+        }
+        frame.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_back); setColorFilter(t.fg)
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                setOnClickListener { buzz(this); closePanel() }
+            })
+            addView(TextView(context).apply {
+                text = title; textSize = 18f; setTextColor(t.fg); typeface = keyFont
+                setPadding(dp(8), 0, 0, 0)
+            })
+            if (headerExtra != null) {
+                addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+                addView(headerExtra)
+            }
+        })
+        if (tabs != null) frame.addView(tabs)
+        frame.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        frame.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            actions.forEach { addView(it) }
+            addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_keyboard); setColorFilter(t.onAccent)
+                background = round(t.accent, 10)
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                contentDescription = "Back to keyboard"
+                layoutParams = LinearLayout.LayoutParams(dp(52), dp(36))
+                setOnClickListener { buzz(this); closePanel() }
+            })
+        }, LinearLayout.LayoutParams(-1, dp(48)))
+        body.addView(frame)
+    }
+
+    private fun closePanel() { requestId++; mode = Mode.KEYS; render() }
+
+    private fun actionButton(label: String, primary: Boolean, click: (TextView) -> Unit): TextView {
+        val t = theme()
+        return TextView(this).apply {
+            text = label; textSize = 14f; gravity = Gravity.CENTER; typeface = keyFont
+            setTextColor(if (primary) t.onAccent else t.fg)
+            background = round(if (primary) t.accent else t.key, 10)
+            setPadding(dp(14), 0, dp(14), 0)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(36)).apply { rightMargin = dp(8) }
+            setOnClickListener { buzz(this); click(this) }
+        }
+    }
+
+    private fun openPanel(index: Int) {
+        finishSinhala()
+        panelIdx = index
+        tabIdx = 0
+        results.clear()
+        clipboardApproved = false
+        captureSource()
+        // Sinhala you typed opens Translate straight on English.
+        if (index == TRANSLATE_PANEL && draft.ifBlank { copied.orEmpty() }.any { it in '඀'..'෿' })
+            tabIdx = panels[index].tabs.indexOfFirst { it.label == "English" }.coerceAtLeast(0)
+        mode = Mode.PANEL
+        render()
+    }
+
+    /** What you typed or selected, their latest message from the chat, and the latest copied text. */
+    private fun captureSource() {
+        draft = ""; theirs = null; copied = null; sourceUsesSelection = false; beforeLen = 0; afterLen = 0
+        if (isPassword()) return
+        val ic = currentInputConnection ?: return
+        theirs = NovaAccess.readIncoming(currentInputEditorInfo?.packageName)
+        copied = runCatching { clipMgr?.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+        val sel = ic.getSelectedText(0)?.toString()
+        if (!sel.isNullOrBlank()) { draft = sel; sourceUsesSelection = true; return }
+        val before = ic.getTextBeforeCursor(4000, 0)?.toString().orEmpty()
+        val after = ic.getTextAfterCursor(4000, 0)?.toString().orEmpty()
+        if ((before + after).isNotBlank()) { draft = before + after; beforeLen = before.length; afterLen = after.length }
+    }
+
+    private fun renderPanel() {
+        val t = theme()
+        val panel = panels[panelIdx]
+        val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        top.addView(chipRow(panel.tabs.map { it.label }, tabIdx, 38) { i -> tabIdx = i; render() })
+        if (usesFeeling()) top.addView(chipRow(feelings.map { it.label }, feelingIdx(), 32) { i ->
+            Prefs.p(this).edit().putInt("feeling", i).apply(); render()
+        })
+        val langRow = if (usesFeeling()) LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            languages.forEachIndexed { i, l -> addView(chip(l, i == languageIdx(), 30) {
+                Prefs.p(this@NovaService).edit().putInt("replyLang", i).apply(); render()
+            }) }
+        } else null
+
+        val content = ScrollView(this)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        content.addView(col)
+        val actions = ArrayList<View>()
+        fun message(s: String) = TextView(this).apply { text = s; textSize = 15f; setTextColor(t.fg); gravity = Gravity.CENTER; setPadding(dp(8), dp(24), dp(8), dp(12)) }
+
+        val cacheKey = "$panelIdx:$tabIdx:${if (usesFeeling()) "${feelingIdx()}:${languageIdx()}" else ""}"
+        val result = results[cacheKey]
+        val input = panelInput()
+        val readsChat = panelIdx == REPLY_PANEL && (tabIdx == TAB_REPLY || tabIdx == TAB_MEANING)
+        if (input.shown != null && !isPassword()) col.addView(TextView(this).apply {
+            text = input.shown; textSize = 12f; setTextColor(t.dim); maxLines = 2; setPadding(0, 0, 0, dp(6))
+        })
+        when {
+            isPassword() -> col.addView(message("AI is off in password fields, so your password is never sent anywhere."))
+            input.needsApproval -> {
+                col.addView(TextView(this).apply { text = "Use your copied text?"; textSize = 13f; setTextColor(t.dim); setPadding(0, 0, 0, dp(6)) })
+                col.addView(TextView(this).apply { text = copied.orEmpty().take(300); textSize = 16f; setTextColor(t.fg); typeface = keyFont })
+                actions.add(actionButton("Use copied text", true) { clipboardApproved = true; render() })
+            }
+            input.text == null -> col.addView(message(when {
+                panelIdx == REPLY_PANEL && (tabIdx == TAB_HUMANISE || tabIdx == TAB_ADD_MORE) -> "Type what you want to say first, then tap this."
+                readsChat && NovaAccess.isOn -> "Open the chat and tap the message box, then try again. If their message still is not found, copy it."
+                readsChat -> "Turn on Auto-read so you never have to copy their messages. Until then, copy their message first."
+                else -> "Type or select some text, or copy a message, then open this again."
+            }))
+            result == null -> {
+                col.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(24), 0, 0)
+                    addView(ProgressBar(context), LinearLayout.LayoutParams(dp(40), dp(40)))
+                    addView(TextView(context).apply { text = "Working..."; textSize = 14f; setTextColor(t.dim); gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) },
+                        LinearLayout.LayoutParams(-1, -2))
+                })
+                runTab(cacheKey, instructionFor(), input.text)
+            }
+            result.isSuccess -> {
+                val raw = result.getOrThrow()
+                val cut = raw.indexOf("\n---")
+                val out = if (cut >= 0) raw.substring(0, cut).trim() else raw
+                val meaning = if (cut >= 0) raw.substring(cut + 4).trim() else ""
+                col.addView(TextView(this).apply { text = out; textSize = 16f; setTextColor(t.fg); typeface = keyFont; setLineSpacing(0f, 1.15f) })
+                if (meaning.isNotEmpty()) col.addView(TextView(this).apply {
+                    text = meaning; textSize = 13f; setTextColor(t.dim); setPadding(0, dp(10), 0, 0)
+                })
+                // An explanation of their message is for you to read, not something to send.
+                if (!(panelIdx == REPLY_PANEL && tabIdx == TAB_MEANING)) actions.add(actionButton("Use this", true) { applyResult(out) })
+                actions.add(actionButton("Copy", false) { b ->
+                    clipMgr?.setPrimaryClip(ClipData.newPlainText("Lumi Keys", out)); b.text = "Copied"
+                })
+                actions.add(actionButton("Retry", false) { results.remove(cacheKey); render() })
+            }
+            else -> {
+                val msg = result.exceptionOrNull()?.message ?: "Something went wrong"
+                col.addView(message(msg))
+                actions.add(actionButton("Retry", true) { results.remove(cacheKey); render() })
+                if (Prefs.key(this).isEmpty()) actions.add(actionButton("Settings", false) { openSettings() })
+            }
+        }
+        if (readsChat && !NovaAccess.isOn && !isPassword()) actions.add(actionButton("Auto-read", false) { openAccessSettings() })
+        panelFrame(panel.title, top, content, actions, langRow)
+    }
+
+    private fun runTab(cacheKey: String, instruction: String, text: String) {
+        val id = ++requestId
+        // Earlier messages help the Reply tabs stay consistent; the other tools don't need them.
+        val background = if (panelIdx == REPLY_PANEL && tabIdx <= TAB_MEANING) Memory.background(this) else null
+        Thread {
+            val r = Ai.run(this, instruction, text, background)
+            ui.post {
+                results[cacheKey] = r
+                // A result for a tab you already left is kept for later but must not redraw this one.
+                if (id == requestId && mode == Mode.PANEL) render()
+            }
+        }.start()
+    }
+
+    private fun applyResult(out: String) {
+        val ic = currentInputConnection ?: return
+        ic.beginBatchEdit()
+        if (!sourceUsesSelection) ic.deleteSurroundingText(beforeLen, afterLen)
+        ic.commitText(out, 1)
+        ic.endBatchEdit()
+        undoOut = out
+        undoIn = draft
+        if (panelIdx == REPLY_PANEL && tabIdx <= TAB_ADD_MORE) {
+            // On the Reply tab, what was in the box (or read from the chat) was their message.
+            val said = if (tabIdx == TAB_REPLY) theirs ?: draft.ifBlank { if (clipboardApproved) copied.orEmpty() else "" } else theirs.orEmpty()
+            Memory.add(this, said, out)
+        }
+        closePanel()
+    }
+
+    /** Puts back the text from the last "Use this"; otherwise asks the app to undo. */
+    private fun undo() {
+        val ic = currentInputConnection ?: return
+        val out = undoOut
+        if (out != null && ic.getTextBeforeCursor(out.length, 0)?.toString() == out) {
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(out.length, 0)
+            ic.commitText(undoIn.orEmpty(), 1)
+            ic.endBatchEdit()
+            undoOut = null
+            return
+        }
+        val now = System.currentTimeMillis()
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON))
+    }
+
+    private fun openSettings() {
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** The Tools panel behind the grid button: every feature as a labelled tile, 3 by 3. */
+    private fun renderMore() {
+        val t = theme()
+        class Tool(val icon: Int, val label: String, val go: () -> Unit)
+        val tools = listOf(
+            Tool(R.drawable.ic_ask, "Reply") { openPanel(2) },
+            Tool(R.drawable.ic_rewrite, "Rewrite") { openPanel(0) },
+            Tool(R.drawable.ic_sparkle, "Fix mistakes") { openPanel(1) },
+            Tool(R.drawable.ic_translate, "Translate") { openPanel(3) },
+            Tool(R.drawable.ic_smile, "Emoji") { mode = Mode.EMOJI; render() },
+            Tool(R.drawable.ic_clipboard, "Clipboard") { mode = Mode.CLIP; render() },
+            Tool(R.drawable.ic_undo, "Undo") { mode = Mode.KEYS; render(); undo() },
+            Tool(R.drawable.ic_more, "Theme") {
+                Prefs.p(this).edit().putInt("theme", (Prefs.theme(this) + 1) % 4).apply()
+                mode = Mode.KEYS; setInputView(onCreateInputView())
+            },
+            Tool(R.drawable.ic_keyboard, "Settings") { openSettings() })
+        val grid = GridLayout(this).apply { columnCount = 3 }
+        val cellW = (resources.displayMetrics.widthPixels - dp(24)) / 3
+        // Three rows fit the space between the panel's title row (46 dp) and its bottom row (48 dp).
+        val cellH = ((dpf(BAR_H + keysHeight()) - dp(46) - dp(48) - dp(8)) / 3).coerceAtLeast(dp(48))
+        for (tool in tools) grid.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            background = InsetDrawable(round(t.key, 14), dp(4), dp(3), dp(4), dp(3))
+            layoutParams = GridLayout.LayoutParams().apply { width = cellW; height = cellH }
+            addView(ImageView(context).apply {
+                setImageResource(tool.icon); setColorFilter(t.fg)
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+            })
+            addView(TextView(context).apply {
+                text = tool.label; textSize = 12.5f; setTextColor(t.fg); typeface = keyFont; gravity = Gravity.CENTER
+                setPadding(0, dp(2), 0, 0)
+            })
+            setOnClickListener { buzz(this); tool.go() }
+        })
+        panelFrame("Tools", null, grid, emptyList())
+    }
+
+    // ---- input helpers ----
+    private fun type(s: String) { currentInputConnection?.commitText(s, 1) }
+
+    /** Typed character. Punctuation right after a tapped suggestion replaces the space it added. */
+    private fun typeChar(s: String) {
+        if (searchInput(s)) return
+        if (singlishType(s)) return
+        if (kombuPending != null) { currentInputConnection?.commitText(kombuPending, 1); kombuPending = null }
+        val ic = currentInputConnection ?: return
+        val punct = s in listOf(".", ",", "!", "?", ";", ":")
+        var fixed: Pair<String, String>? = null
+        if (suggestionSpace && punct &&
+            ic.getTextBeforeCursor(1, 0)?.toString() == " ") {
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(1, 0)
+            ic.commitText("$s ", 1)
+            ic.endBatchEdit()
+        } else {
+            if (punct) { autocorrectWord(); fixed = lastCorrection; noteWord(currentPrefix()) }
+            ic.commitText(s, 1)
+        }
+        // The correction just made stays undoable.
+        lastCorrection = fixed
+        suggestionSpace = false
+    }
+
+    private fun backspace() {
+        if (searchInput(null)) return
+        if (singlishBackspace()) return
+        if (kombuPending != null) { kombuPending = null; return }
+        suggestionSpace = false
+        if (undoCorrection()) return
+        val ic = currentInputConnection ?: return
+        if (ic.getSelectedText(0).isNullOrEmpty()) deleteOne(ic) else ic.commitText("", 1)
+    }
+
+    /**
+     * One press of Delete. An emoji goes in one press even though it is several characters inside (😂 is 2, ❤️ is 2,
+     * 👍🏽 is 4, a family emoji up to 11). Everything else loses one character, so Sinhala drops its vowel sign first.
+     */
+    private fun deleteOne(ic: android.view.inputmethod.InputConnection) {
+        val before = ic.getTextBeforeCursor(32, 0)?.toString().orEmpty()
+        if (before.isEmpty()) { ic.deleteSurroundingText(1, 0); return }
+        val bi = android.icu.text.BreakIterator.getCharacterInstance()
+        bi.setText(before)
+        val start = bi.preceding(before.length).coerceAtLeast(0)
+        val cluster = before.substring(start)
+        val n = if (isEmoji(cluster)) cluster.length else Character.charCount(before.codePointBefore(before.length))
+        ic.deleteSurroundingText(n, 0)
+    }
+
+    private fun isEmoji(s: String): Boolean = s.codePoints().anyMatch { cp ->
+        cp >= 0x1F000 || cp in 0x2600..0x27BF || cp in 0x2B00..0x2BFF || cp in 0x2190..0x21FF || cp in 0x2300..0x23FF ||
+            cp == 0xFE0F || cp == 0x20E3 || cp == 0x00A9 || cp == 0x00AE || cp == 0x2122
+    }
+
+    private fun enter() {
+        if (mode == Mode.EMOJI_SEARCH) { mode = Mode.EMOJI; render(); return }
+        finishSinhala()
+        val ic = currentInputConnection ?: return
+        val info = currentInputEditorInfo
+        // Same rules as Android's own keyboard (and Gboard): do the app's action (Send, Search, Go, Done...) unless the
+        // app says Enter should not act. Many chat apps have a multi-line box that still wants Enter to send.
+        if (enterActs(info)) {
+            val label = info?.actionLabel
+            if (!label.isNullOrEmpty() && info.actionId != 0 && ic.performEditorAction(info.actionId)) return
+            if (ic.performEditorAction(enterAction(info))) return
+        }
+        // A new line, or a plain Enter: a real Enter key press, which text boxes, web pages and terminals all handle
+        // (some ignore a typed "\n").
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+    }
+
+    private fun enterAction(info: EditorInfo?) = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+
+    /** Whether Enter performs the app's action instead of starting a new line. */
+    private fun enterActs(info: EditorInfo?): Boolean {
+        val opts = info?.imeOptions ?: return false
+        if ((opts and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return false
+        if (!info.actionLabel.isNullOrEmpty() && info.actionId != 0) return true
+        val a = enterAction(info)
+        return a != EditorInfo.IME_ACTION_NONE && a != EditorInfo.IME_ACTION_UNSPECIFIED
+    }
+}
