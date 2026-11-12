@@ -37,6 +37,15 @@ class MainActivity : Activity() {
     private val accessStatus by lazy { TextView(this).apply { textSize = 14f } }
     private val setupButtons = ArrayList<View>()
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode == 7 && !Recent.canReadShots(this)) {
+            Prefs.p(this).edit().putBoolean("shots", false).apply()
+            Toast.makeText(this, "Screenshots stay off without access to photos", Toast.LENGTH_SHORT).show()
+            recreate()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         refreshStatus()
@@ -202,6 +211,17 @@ class MainActivity : Activity() {
             addView(label("Keyboard height"))
             addView(segmented(listOf("Small", "Normal", "Tall"), Prefs.height(this@MainActivity)) {
                 Prefs.p(this@MainActivity).edit().putInt("height", it).apply() })
+        }
+
+        section(root, "Clipboard") {
+            addView(toggle("Suggest what I copy", "For 2 minutes after you copy, the text waits in the suggestion row: tap to paste", Prefs.clipSuggest(this@MainActivity)) {
+                Prefs.p(this@MainActivity).edit().putBoolean("clipSuggest", it).apply() })
+            addView(divider())
+            addView(toggle("Suggest screenshots", "Your newest screenshot waits in the suggestion row for 2 minutes. Needs access to photos", Prefs.shots(this@MainActivity) && Recent.canReadShots(this@MainActivity)) {
+                Prefs.p(this@MainActivity).edit().putBoolean("shots", it).apply()
+                if (it && !Recent.canReadShots(this@MainActivity)) requestPermissions(arrayOf(
+                    if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE), 7)
+            })
         }
 
         section(root, "Vibration") {

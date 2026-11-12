@@ -34,6 +34,10 @@ object Prefs {
     fun height(c: Context) = p(c).getInt("height", 1).coerceIn(0, 2)
     fun numberRow(c: Context) = p(c).getBoolean("numberRow", false)
     fun glide(c: Context) = p(c).getBoolean("glide", true)
+    /** Offer what you just copied in the suggestion row. */
+    fun clipSuggest(c: Context) = p(c).getBoolean("clipSuggest", true)
+    /** Offer your newest screenshot (needs the photos permission). */
+    fun shots(c: Context) = p(c).getBoolean("shots", false)
     /** Emoji you used, most recent first. */
     fun recentEmoji(c: Context): List<String> = p(c).getString("recentEmoji", "").orEmpty().split('\u0001').filter { it.isNotEmpty() }
     fun useEmoji(c: Context, e: String) {

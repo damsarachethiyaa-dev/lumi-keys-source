@@ -112,8 +112,14 @@ class NovaService : InputMethodService() {
     private lateinit var tool: LinearLayout
     private var clipMgr: ClipboardManager? = null
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        val t = clipMgr?.primaryClip?.getItemAt(0)?.text?.toString()
-        if (!t.isNullOrBlank()) { clips.remove(t); clips.addFirst(t); while (clips.size > 15) clips.removeLast() }
+        val clip = clipMgr?.primaryClip
+        val t = clip?.getItemAt(0)?.text?.toString()
+        // Passwords and other copies an app marks sensitive are not offered in the suggestion row.
+        val sensitive = Build.VERSION.SDK_INT >= 24 && clip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
+        if (!t.isNullOrBlank()) {
+            clips.remove(t); clips.addFirst(t); while (clips.size > 15) clips.removeLast()
+            if (!sensitive) { Recent.noteClip(t); ui.post { updateStrip() } }
+        }
     }
     private val voiceReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) { i?.getStringExtra("text")?.let { type("$it ") } }
@@ -154,6 +160,7 @@ class NovaService : InputMethodService() {
         super.onCreate()
         clipMgr = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         clipMgr?.addPrimaryClipChangedListener(clipListener)
+        runCatching { contentResolver.registerContentObserver(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, shotObserver) }
         val f = IntentFilter(ACTION_VOICE)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(voiceReceiver, f, RECEIVER_NOT_EXPORTED) else registerReceiver(voiceReceiver, f)
         Words.load(this)
@@ -162,6 +169,7 @@ class NovaService : InputMethodService() {
 
     override fun onDestroy() {
         clipMgr?.removePrimaryClipChangedListener(clipListener)
+        runCatching { contentResolver.unregisterContentObserver(shotObserver) }
         unregisterReceiver(voiceReceiver)
         super.onDestroy()
     }
@@ -175,6 +183,7 @@ class NovaService : InputMethodService() {
         symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
         setInputView(onCreateInputView())
         refreshState()
+        checkShot()
     }
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candStart: Int, candEnd: Int) {
@@ -322,6 +331,7 @@ class NovaService : InputMethodService() {
 
     private fun updateStrip() {
         if (!::strip.isInitialized) return
+        if (recentChips()) return
         val showTools = toolsShown()
         tool.visibility = if (showTools) View.VISIBLE else View.GONE
         strip.visibility = if (showTools) View.GONE else View.VISIBLE
@@ -351,7 +361,9 @@ class NovaService : InputMethodService() {
             words = base.map { w -> if (upper && w != "I") w.replaceFirstChar { it.uppercaseChar() } else w }
         } else {
             val r = suggestionsFor(prefix)
-            words = listOf(prefix) + r.words.map { Words.matchCase(prefix, it) }
+            val emoji = if (prefix.length >= 3) Emoji.forWord(prefix.lowercase()) else null
+            // Like Gboard: a word with a matching emoji ("pizza") offers it in the last place.
+            words = (listOf(prefix) + r.words.map { Words.matchCase(prefix, it) }).let { if (emoji != null) it.take(2) + emoji else it }
             if (r.autocorrect != null && autocorrectAllowed()) bold = 1
         }
         for (i in 0 until 3) {
@@ -366,10 +378,118 @@ class NovaService : InputMethodService() {
                 layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
                 if (w != null) setOnClickListener {
                     buzz(this)
-                    if (glideAlts.isNotEmpty() && glideStillThere()) swapGlide(w) else pickWord(w, keepTyped = i == 0 && prefix.isNotEmpty())
+                    if (glideAlts.isNotEmpty() && glideStillThere()) swapGlide(w)
+                    else if (prefix.isNotEmpty() && isEmoji(w)) addEmojiAfter(prefix, w)
+                    else pickWord(w, keepTyped = i == 0 && prefix.isNotEmpty())
                 }
             })
         }
+    }
+
+    // ---- just copied or screenshotted: offered in the suggestion row, like Gboard ----
+    private var pendingShot: Recent.Shot? = null
+    private var shotThumb: android.graphics.Bitmap? = null
+    private val shotObserver = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) { if (isInputViewShown) checkShot() }
+    }
+
+    /** Looks for a screenshot from the last two minutes (in the background) and shows it if there is one. */
+    private fun checkShot() {
+        if (!Prefs.shots(this)) { pendingShot = null; return }
+        worker.execute {
+            val s = Recent.latestShot(this)
+            val thumb = s?.let { shot ->
+                if (shot.id == pendingShot?.id && shotThumb != null) shotThumb
+                else if (Build.VERSION.SDK_INT >= 29) runCatching { contentResolver.loadThumbnail(shot.uri, android.util.Size(dp(96), dp(96)), null) }.getOrNull()
+                else null
+            }
+            ui.post { pendingShot = s; shotThumb = thumb; updateStrip() }
+        }
+    }
+
+    /**
+     * Shows chips for what you just copied or screenshotted, in place of the tools or predictions, when you are not in
+     * the middle of a word. Returns true when it did.
+     */
+    private fun recentChips(): Boolean {
+        if (mode != Mode.KEYS || isPassword() || currentPrefix().isNotEmpty() || latinBuf.isNotEmpty()) return false
+        val now = System.currentTimeMillis()
+        val shot = pendingShot?.takeIf { now - it.takenAt < Recent.WINDOW_MS && it.id != Recent.shotDone }
+        val clip = if (Prefs.clipSuggest(this)) Recent.pendingClip() else null
+        if (shot == null && clip == null) return false
+        val t = theme()
+        tool.visibility = View.GONE; strip.visibility = View.VISIBLE
+        strip.removeAllViews()
+        fun chip(icon: View, label: String, tap: () -> Unit, close: () -> Unit) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = round(mixC(t.bg, t.key, 0.8f), 18); setPadding(dp(8), 0, dp(2), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { setMargins(dp(6), 0, dp(6), 0) }
+            addView(icon)
+            addView(TextView(context).apply {
+                text = label; textSize = 15f; setTextColor(t.fg); typeface = keyFont; maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(8), 0, dp(4), 0)
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            })
+            addView(TextView(context).apply {
+                text = "✕"; textSize = 13f; setTextColor(t.dim); gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                setOnClickListener { buzz(this); close() }
+            })
+            setOnClickListener { buzz(this); tap() }
+        }
+        if (shot != null) strip.addView(chip(ImageView(this).apply {
+            val b = shotThumb
+            if (b != null) setImageBitmap(b) else { setImageResource(R.drawable.ic_smile); setColorFilter(t.fg) }
+            scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true
+            background = round(t.key, 6)
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+        }, "Screenshot", { pasteShot(shot) }, { Recent.shotDone = shot.id; updateStrip() }))
+        if (clip != null) strip.addView(chip(ImageView(this).apply {
+            setImageResource(R.drawable.ic_clipboard); setColorFilter(t.fg)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        }, clip.replace('\n', ' ').trim(), { pasteClip(clip) }, { Recent.clipUsed(); updateStrip() }))
+        // Take the chips away by themselves once the two minutes are over.
+        ui.removeCallbacks(expireChips); ui.postDelayed(expireChips, Recent.WINDOW_MS)
+        return true
+    }
+    private val expireChips = Runnable { updateStrip() }
+
+    private fun pasteClip(text: String) {
+        Recent.clipUsed()
+        currentInputConnection?.commitText(text, 1)
+        updateStrip()
+    }
+
+    /** Pastes the screenshot as an image where the app takes images; elsewhere copies it so you can paste it. */
+    private fun pasteShot(shot: Recent.Shot) {
+        Recent.shotDone = shot.id
+        updateStrip()
+        worker.execute {
+            val uri = Recent.shareable(this, shot) ?: return@execute
+            ui.post {
+                val info = currentInputEditorInfo
+                val ic = currentInputConnection
+                val takesImages = Build.VERSION.SDK_INT >= 25 &&
+                    info?.contentMimeTypes?.any { android.content.ClipDescription.compareMimeTypes("image/png", it) } == true
+                val sent = takesImages && ic != null && Build.VERSION.SDK_INT >= 25 && ic.commitContent(
+                    android.view.inputmethod.InputContentInfo(uri, android.content.ClipDescription("Screenshot", arrayOf("image/png")), null),
+                    android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+                if (!sent) {
+                    clipMgr?.setPrimaryClip(ClipData.newUri(contentResolver, "Screenshot", uri))
+                    android.widget.Toast.makeText(this, "Screenshot copied. Hold the text box and tap Paste.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    /** Keeps the word and puts the emoji after it: "pizza" -> "pizza 🍕 ". */
+    private fun addEmojiAfter(word: String, emoji: String) {
+        val ic = currentInputConnection ?: return
+        noteWord(word)
+        ic.commitText(" $emoji ", 1)
+        Prefs.useEmoji(this, emoji)
+        suggestionSpace = true
+        updateStrip()
     }
 
     // ---- glide typing: slide across the letters, lift to type the word ----
@@ -826,20 +946,29 @@ class NovaService : InputMethodService() {
         var startX = 0f
         var lastX = 0f
         var moved = false
+        // Hold space to switch to another keyboard, like Gboard.
+        var held = false
+        val pickKeyboard = Runnable {
+            held = true; buzz(k)
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
+        }
         k.setOnClickListener(null)
         k.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { startX = e.x; lastX = e.x; moved = false; buzz(v); glowOn(bg, t.key); pressAnim(v, true, 0.96f) }
+                MotionEvent.ACTION_DOWN -> {
+                    startX = e.x; lastX = e.x; moved = false; held = false; buzz(v); glowOn(bg, t.key); pressAnim(v, true, 0.96f)
+                    ui.postDelayed(pickKeyboard, 550)
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    if (abs(e.x - startX) > dp(14)) moved = true
+                    if (abs(e.x - startX) > dp(14)) { moved = true; ui.removeCallbacks(pickKeyboard) }
                     if (moved && abs(e.x - lastX) >= dp(12)) {
                         sendDownUpKeyEvents(if (e.x > lastX) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
                         lastX = e.x
                         buzz(v)
                     }
                 }
-                MotionEvent.ACTION_UP -> { glowOff(bg, t.key); pressAnim(v, false); if (!moved) space() }
-                MotionEvent.ACTION_CANCEL -> { glowOff(bg, t.key); pressAnim(v, false) }
+                MotionEvent.ACTION_UP -> { ui.removeCallbacks(pickKeyboard); glowOff(bg, t.key); pressAnim(v, false); if (!moved && !held) space() }
+                MotionEvent.ACTION_CANCEL -> { ui.removeCallbacks(pickKeyboard); glowOff(bg, t.key); pressAnim(v, false) }
             }
             true
         }
@@ -1213,7 +1342,13 @@ class NovaService : InputMethodService() {
         val fill = theme().fn
         val k = key(w = 1.5f, fill = fill, icon = R.drawable.ic_backspace, iconSize = 21.3f, edgeR = edgeR) {}
         val bg = (k.background as InsetDrawable).drawable as GradientDrawable
-        val rep = object : Runnable { override fun run() { buzz(k); backspace(); ui.postDelayed(this, 60) } }
+        // Hold Delete: letters first, then (after about a second and a half) whole words, like Gboard.
+        var reps = 0
+        val rep = object : Runnable { override fun run() {
+            buzz(k); reps++
+            if (reps > 20 && !sinhalaOn() && mode == Mode.KEYS) deleteWordBack() else backspace()
+            ui.postDelayed(this, if (reps > 20) 150 else 60)
+        } }
         // Slide left from Delete to select whole words (one more per step), then let go to erase them.
         var startX = 0f
         var swiping = false
@@ -1225,6 +1360,7 @@ class NovaService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = e.x; swiping = false; words = 0
+                    reps = 0
                     glowOn(bg, fill); pressAnim(v, true); buzz(v); backspace(); ui.postDelayed(rep, 400)
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -2152,13 +2288,28 @@ class NovaService : InputMethodService() {
      */
     private fun deleteOne(ic: android.view.inputmethod.InputConnection) {
         val before = ic.getTextBeforeCursor(32, 0)?.toString().orEmpty()
-        if (before.isEmpty()) { ic.deleteSurroundingText(1, 0); return }
+        // Like Gboard: a real Delete key press, so the app decides what one "character" is. WeChat, QQ and others keep
+        // their own emoji as codes like [Smile] drawn as a picture, and only a key press removes the whole picture;
+        // plain text boxes remove a whole emoji too. Sinhala is the exception: it drops the vowel sign first (below).
+        val last = before.lastOrNull()
+        if (last == null || !(last in '඀'..'෿' || last == '‍')) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return }
         val bi = android.icu.text.BreakIterator.getCharacterInstance()
         bi.setText(before)
         val start = bi.preceding(before.length).coerceAtLeast(0)
         val cluster = before.substring(start)
         val n = if (isEmoji(cluster)) cluster.length else Character.charCount(before.codePointBefore(before.length))
         ic.deleteSurroundingText(n, 0)
+    }
+
+    /** Deletes the word before the cursor (and the spaces after it), for holding Delete. */
+    private fun deleteWordBack() {
+        val ic = currentInputConnection ?: return
+        if (!ic.getSelectedText(0).isNullOrEmpty()) { ic.commitText("", 1); return }
+        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        val spaces = before.length - before.trimEnd().length
+        val word = before.dropLast(spaces).takeLastWhile { it.isLetterOrDigit() || it == '\'' }.length
+        if (word == 0) { if (spaces > 0) ic.deleteSurroundingText(spaces, 0) else backspace(); return }
+        ic.deleteSurroundingText(spaces + word, 0)
     }
 
     private fun isEmoji(s: String): Boolean = s.codePoints().anyMatch { cp ->

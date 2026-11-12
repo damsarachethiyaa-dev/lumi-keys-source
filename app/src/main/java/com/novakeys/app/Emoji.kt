@@ -339,6 +339,13 @@ object Emoji {
         return scored.sortedByDescending { it.second }.map { it.first }.take(80)
     }
 
+    /** The emoji for a word you are typing, for the suggestion row: one whose everyday words include it exactly. */
+    fun forWord(word: String): String? {
+        if (word in stopWords || word.length < 3) return null
+        return keywords.entries.filter { word in it.value }
+            .minWithOrNull(compareBy({ it.value.indexOf(word) }, { rank[it.key] ?: 999 }))?.key
+    }
+
     /** Searches to try, shown before you type. */
     val ideas = listOf("love", "laugh", "sad", "happy", "party", "fire", "ok", "thanks", "hug", "angry", "food", "sleep")
 
