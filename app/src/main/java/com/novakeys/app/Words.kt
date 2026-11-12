@@ -34,7 +34,10 @@ object Words {
     @Volatile private var dict: Dict? = null
     @Volatile private var loading = false
 
-    private class Dict(val forms: Array<String>, val lower: Array<String>, val logf: FloatArray, val freq: HashMap<String, Int>)
+    private class Dict(val forms: Array<String>, val lower: Array<String>, val logf: FloatArray, val freq: HashMap<String, Int>) {
+        /** Every word once, sorted, to tell quickly whether any word starts with some letters. */
+        val sorted: Array<String> = lower.distinct().sorted().toTypedArray()
+    }
 
     /** Reads the dictionary on a background thread; suggestions use the small list until it is ready. */
     fun load(ctx: Context) {
@@ -173,6 +176,14 @@ object Words {
 
     /** How often [w] appears in the English list (0 if not a word there). */
     fun freqOf(w: String): Int = dict?.freq?.get(w.lowercase()) ?: 0
+
+    /** Whether any dictionary word starts with [prefix] (lower case). Null while the dictionary is loading. */
+    fun startsWord(prefix: String): Boolean? {
+        val d = dict ?: return null
+        var lo = 0; var hi = d.sorted.size
+        while (lo < hi) { val mid = (lo + hi) ushr 1; if (d.sorted[mid] < prefix) lo = mid + 1 else hi = mid }
+        return lo < d.sorted.size && d.sorted[lo].startsWith(prefix)
+    }
 
     /** Next-word guesses after [prev] (and [prev2] before it), padded with common words; "I" forms keep their capital. */
     fun predict(prev: String, prev2: String?, n: Int = 3): List<String> {

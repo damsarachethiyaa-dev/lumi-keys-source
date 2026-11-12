@@ -563,7 +563,7 @@ class NovaService : InputMethodService() {
                     path.clear(); trail.reset(); invalidate()
                     val c = downLetter
                     if (tapLike && c != null) {
-                        typeChar(currentLabel(c))
+                        typeChar(currentLabel(correctTap(c)))
                         if (shift && !caps) { shift = false; refreshCase() }
                     } else commitGlide(words)
                 }
@@ -796,6 +796,7 @@ class NovaService : InputMethodService() {
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         longFired = false
+                        lastDownRaw = android.graphics.PointF(e.rawX, e.rawY)
                         buzz(v)
                         bg.setColor(pressedColor(fill))
                         pressAnim(v, true)
@@ -1131,13 +1132,42 @@ class NovaService : InputMethodService() {
         })
     }
 
+    /** Where the finger last landed on a key, in screen pixels. */
+    private var lastDownRaw: android.graphics.PointF? = null
+
+    /**
+     * Key correction, as Gboard does: a tap near the edge of a key, where no word starts with what you have typed
+     * plus that letter, but one does with the neighbouring letter the finger was also touching, types the neighbour.
+     * Taps near the middle of a key, and anything that could still be a word (or one of your words), are kept.
+     */
+    private fun correctTap(c: Char): Char {
+        val p = lastDownRaw ?: return c
+        if (mode != Mode.KEYS || symbols || sinhalaOn() || isPassword() || noSuggestions()) return c
+        val prefix = currentPrefix().lowercase()
+        if (prefix.isEmpty() || prefix.any { it !in 'a'..'z' }) return c
+        fun possible(start: String): Boolean = Words.startsWord(start) != false ||
+            UserWords.count(start) > 0 || UserWords.completions(start, 1).isNotEmpty() || learned().any { it.lowercase().startsWith(start) }
+        if (possible(prefix + c)) return c
+        val (centres, keyW) = letterCentres()
+        val own = centres[c] ?: return c
+        val rowPx = (centres['a']?.y ?: return c) - (centres['q']?.y ?: return c)
+        if (rowPx <= 0f) return c
+        val bodyLoc = IntArray(2); body.getLocationOnScreen(bodyLoc)
+        val x = p.x - bodyLoc[0]; val y = p.y - bodyLoc[1]
+        fun dist(k: android.graphics.PointF) = kotlin.math.hypot((x - k.x) / keyW, (y - k.y) / rowPx)
+        val dOwn = dist(own)
+        if (dOwn < 0.3f) return c   // squarely on the key: you meant it
+        return centres.entries.filter { (k, pt) -> k != c && dist(pt) < 0.85f && possible(prefix + k) }
+            .minByOrNull { dist(it.value) }?.key ?: c
+    }
+
     private fun currentLabel(c: Char) = if ((shift || caps) && !symbols) c.uppercaseChar().toString() else c.toString()
 
     private fun ch(c: Char, hint: String?, edgeL: Float = 0f, edgeR: Float = 0f, digit: String? = hint): FrameLayout {
         val hasAlts = digit != null || (!symbols && c in accents)
         val k = key(c.toString(), hint = hint, preview = { currentLabel(c) }, edgeL = edgeL, edgeR = edgeR,
             alts = if (hasAlts) ({ altsFor(c, digit) }) else null) {
-            typeChar(currentLabel(c))
+            typeChar(currentLabel(correctTap(c)))
             if (shift && !caps) { shift = false; refreshCase() }
         }
         charLabels.add((k.getChildAt(0) as TextView) to c)
