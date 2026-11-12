@@ -157,6 +157,8 @@ class NovaService : InputMethodService() {
     private fun round(color: Int, r: Int) = GradientDrawable().apply { cornerRadius = dp(r).toFloat(); setColor(color) }
     private val keyFont: Typeface by lazy { Typeface.create("google-sans", Typeface.NORMAL) }
 
+    // The receiver is registered not-exported on Android 13+; older versions have no such flag.
+    @android.annotation.SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate() {
         super.onCreate()
         clipMgr = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager

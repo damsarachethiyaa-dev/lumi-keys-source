@@ -49,7 +49,11 @@ class MainActivity : Activity() {
             recreate()
         } else if (requestCode == 7) {
             Prefs.p(this).edit().putBoolean("shots", false).apply()
-            Toast.makeText(this, "Screenshots stay off without access to photos", Toast.LENGTH_SHORT).show()
+            // "Allow limited access" only shares photos you pick, so new screenshots can never be seen.
+            val limited = android.os.Build.VERSION.SDK_INT >= 34 &&
+                checkSelfPermission(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            Toast.makeText(this, if (limited) "Screenshots need \"Allow all\". Change it in Settings > Apps > Lumi Keys > Photos and videos."
+                else "Screenshots stay off without access to photos", Toast.LENGTH_LONG).show()
             recreate()
         }
     }

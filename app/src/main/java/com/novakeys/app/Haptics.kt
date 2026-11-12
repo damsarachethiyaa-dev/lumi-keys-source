@@ -23,6 +23,8 @@ object Haptics {
         val v = vibrator(c) ?: return
         if (!v.hasVibrator()) return
         val ms = (5 + s * 0.35f).toLong()
+        // Android 7 has no strength control: a plain pulse of the same length. (Android 8+ is unchanged.)
+        if (Build.VERSION.SDK_INT < 26) { @Suppress("DEPRECATION") v.vibrate(ms); return }
         val amp = if (v.hasAmplitudeControl()) (30 + s * 2.25f).toInt().coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE
         v.vibrate(VibrationEffect.createOneShot(ms, amp))
     }
