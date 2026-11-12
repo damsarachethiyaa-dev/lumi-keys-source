@@ -208,6 +208,40 @@ class MainActivity : Activity() {
             addView(divider())
             addView(toggle("Number row", "Numbers above the letters", Prefs.numberRow(this@MainActivity)) {
                 Prefs.p(this@MainActivity).edit().putBoolean("numberRow", it).apply() })
+            addView(divider())
+            addView(toggle("Number row for passwords", "Always show numbers in password boxes", Prefs.numberRowPasswords(this@MainActivity)) {
+                Prefs.p(this@MainActivity).edit().putBoolean("numberRowPasswords", it).apply() })
+            addView(divider())
+            addView(toggle("Auto-capitalization", "Capital letter at the start of each sentence", Prefs.autoCap(this@MainActivity)) {
+                Prefs.p(this@MainActivity).edit().putBoolean("autoCap", it).apply() })
+            addView(divider())
+            addView(toggle("Auto-space after suggestions", "Add a space after you pick a suggested word", Prefs.autoSpace(this@MainActivity)) {
+                Prefs.p(this@MainActivity).edit().putBoolean("autoSpace", it).apply() })
+            addView(divider())
+            addView(toggle("Don't suggest offensive words", null, Prefs.noOffensive(this@MainActivity)) {
+                Prefs.p(this@MainActivity).edit().putBoolean("noOffensive", it).apply() })
+            addView(divider())
+            addView(toggle("Key pop-up", "Show the letter above your finger", Prefs.keyPopup(this@MainActivity)) {
+                Prefs.p(this@MainActivity).edit().putBoolean("keyPopup", it).apply() })
+            addView(divider())
+            addView(toggle("Glide trail", "Show the line your finger draws when gliding", Prefs.glideTrail(this@MainActivity)) {
+                Prefs.p(this@MainActivity).edit().putBoolean("glideTrail", it).apply() })
+            val holdLabel = label("Touch & hold duration: ${Prefs.holdDelay(this@MainActivity)} ms")
+            addView(holdLabel)
+            addView(SeekBar(this@MainActivity).apply {
+                max = 50; progress = (Prefs.holdDelay(context) - 150) / 10
+                progressTintList = ColorStateList.valueOf(teal); thumbTintList = ColorStateList.valueOf(teal)
+                setPadding(dp(4), dp(10), dp(4), dp(6))
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                        val ms = 150 + p * 10
+                        holdLabel.text = "Touch & hold duration: $ms ms"
+                        if (fromUser) Prefs.p(context).edit().putInt("holdDelay", ms).apply()
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar) {}
+                    override fun onStopTrackingTouch(sb: SeekBar) {}
+                })
+            })
             addView(label("Keyboard height"))
             addView(segmented(listOf("Small", "Normal", "Tall"), Prefs.height(this@MainActivity)) {
                 Prefs.p(this@MainActivity).edit().putInt("height", it).apply() })

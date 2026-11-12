@@ -31,6 +31,19 @@ object Words {
         "here where why still need feel love best better right let tell help call try ask start stop keep put find mean life " +
         "home today tomorrow yesterday night morning week month always never maybe sure nice happy friend family money school").split(" ")
 
+    /** Set from the "Don't suggest offensive words" setting. */
+    @Volatile var blockOffensive = true
+    private val OFFENSIVE = setOf("fuck", "fucking", "fucked", "fucker", "fuckers", "fucks", "motherfucker", "motherfucking",
+        "shit", "shitty", "bullshit", "bitch", "bitches", "bitching", "cunt", "cunts", "dick", "dicks", "dickhead", "cock",
+        "cocks", "pussy", "pussies", "asshole", "assholes", "arsehole", "bastard", "bastards", "slut", "sluts", "whore",
+        "whores", "nigger", "niggers", "nigga", "niggas", "faggot", "faggots", "fag", "fags", "retard", "retards", "retarded",
+        "twat", "wanker", "wankers", "prick", "pricks", "douche", "douchebag", "jackass", "dumbass", "piss", "pissed", "tits",
+        "boobs", "cum", "jizz", "porn", "horny", "dildo", "rape", "raped", "rapist", "spic", "chink", "kike", "tranny")
+    /** Word parts that make any word offensive (fuckin, shitload...). */
+    private val ROOTS = listOf("fuck", "shit", "cunt", "nigg", "fagg", "bitch", "whore", "pussy", "asshole", "dickhead", "wank")
+    private fun bad(w: String) = w in OFFENSIVE || ROOTS.any { it in w }
+    fun offensive(w: String) = blockOffensive && bad(w.lowercase())
+
     @Volatile private var dict: Dict? = null
     @Volatile private var loading = false
 
@@ -130,6 +143,7 @@ object Words {
         val costs = FloatArray(keep)
         fun offer(score: Float, i: Int, fix: Boolean, c: Float) {
             if (score <= scores[keep - 1]) return
+            if (blockOffensive && d.lower[i] != t && bad(d.lower[i])) return
             var k = keep - 1
             while (k > 0 && scores[k - 1] < score) {
                 scores[k] = scores[k - 1]; idx[k] = idx[k - 1]; isFix[k] = isFix[k - 1]; costs[k] = costs[k - 1]; k--
@@ -187,7 +201,7 @@ object Words {
 
     /** Next-word guesses after [prev] (and [prev2] before it), padded with common words; "I" forms keep their capital. */
     fun predict(prev: String, prev2: String?, n: Int = 3): List<String> {
-        val out = UserWords.predict(prev.lowercase(), prev2?.lowercase(), n).toMutableList()
+        val out = UserWords.predict(prev.lowercase(), prev2?.lowercase(), n + 2).filter { !offensive(it) }.take(n).toMutableList()
         for (w in listOf("the", "to", "and", "a", "you", "I")) if (out.size < n && w !in out) out.add(w)
         return out.map { if (it == "i" || it.startsWith("i'")) it.replaceFirstChar { c -> c.uppercaseChar() } else UserWords.form(it) }
     }
@@ -206,6 +220,7 @@ object Words {
             val letters = if ('\'' in w) w.replace("'", "") else w
             if (letters.length < 2 || letters[0] !in first || letters[letters.length - 1] !in last) continue
             if (letters.any { it !in 'a'..'z' }) continue
+            if (blockOffensive && bad(w)) continue
             out.add(Triple(d.forms[i], letters, d.logf[i] + UserWords.boost(w, p, null)))
         }
         return out

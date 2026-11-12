@@ -28,6 +28,18 @@ object Recent {
     fun pendingClip(): String? = clipText?.takeIf { System.currentTimeMillis() - clipAt < WINDOW_MS && it != clipDone }
     fun clipUsed() { clipDone = clipText }
 
+    /**
+     * A phone number, email address or link inside a longer copy, offered on its own like Gboard's "items pulled from
+     * recently copied text". Null when the copy is just that item (it is offered whole anyway).
+     */
+    fun pulledItem(text: String): String? {
+        val t = text.trim()
+        val found = Regex("[\\w.+-]+@[\\w-]+\\.[\\w.-]+").find(t)?.value
+            ?: Regex("https?://\\S+|www\\.\\S+").find(t)?.value?.trimEnd('.', ',', ')', '!')
+            ?: Regex("\\+?\\d[\\d \\-()]{7,}\\d").find(t)?.value
+        return found?.takeIf { it != t }
+    }
+
     class Shot(val id: Long, val uri: Uri, val takenAt: Long)
 
     fun canReadShots(ctx: Context): Boolean {

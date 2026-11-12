@@ -181,6 +181,7 @@ class NovaService : InputMethodService() {
         mode = Mode.KEYS; shift = false; caps = false; symPage = 0; suggestionSpace = false
         // Number, phone and date fields open on the digits page.
         symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
+        Words.blockOffensive = Prefs.noOffensive(this)
         setInputView(onCreateInputView())
         refreshState()
         checkShot()
@@ -448,6 +449,13 @@ class NovaService : InputMethodService() {
             setImageResource(R.drawable.ic_clipboard); setColorFilter(t.fg)
             layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
         }, clip.replace('\n', ' ').trim(), { pasteClip(clip) }, { Recent.clipUsed(); updateStrip() }))
+        // A phone number, email or link inside a longer copy gets its own chip.
+        val item = if (clip != null && shot == null) Recent.pulledItem(clip) else null
+        if (item != null) strip.addView(chip(TextView(this).apply {
+            text = if ('@' in item) "@" else if (item.any { it.isLetter() }) "\uD83D\uDD17" else "\u260E"
+            textSize = 15f; setTextColor(t.fg); gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        }, item, { pasteClip(item) }, { Recent.clipUsed(); updateStrip() }))
         // Take the chips away by themselves once the two minutes are over.
         ui.removeCallbacks(expireChips); ui.postDelayed(expireChips, Recent.WINDOW_MS)
         return true
@@ -700,7 +708,7 @@ class NovaService : InputMethodService() {
 
         override fun dispatchDraw(canvas: android.graphics.Canvas) {
             super.dispatchDraw(canvas)
-            if (!trail.isEmpty) {
+            if (!trail.isEmpty && Prefs.glideTrail(this@NovaService)) {
                 val t = theme()
                 paint.color = t.accent; paint.alpha = 200; paint.strokeWidth = dp(6).toFloat()
                 canvas.drawPath(trail, paint)
@@ -741,9 +749,10 @@ class NovaService : InputMethodService() {
         noteWord(word)
         ic.beginBatchEdit()
         ic.deleteSurroundingText(currentPrefix().length, 0)
-        ic.commitText("$word ", 1)
+        val space = Prefs.autoSpace(this)
+        ic.commitText(if (space) "$word " else word, 1)
         ic.endBatchEdit()
-        suggestionSpace = true
+        suggestionSpace = space
         lastCorrection = null
     }
 
@@ -842,7 +851,7 @@ class NovaService : InputMethodService() {
         // One read of the app's text for the whole refresh (see textBefore).
         textBeforeCache = currentInputConnection?.getTextBeforeCursor(120, 0)?.toString().orEmpty()
         try {
-            if (mode == Mode.KEYS && !symbols && !caps && !sinhalaOn()) {
+            if (mode == Mode.KEYS && !symbols && !caps && !sinhalaOn() && Prefs.autoCap(this)) {
                 // Automatic capitals worked out from that text, rather than asking the app again.
                 val type = currentInputEditorInfo?.inputType ?: 0
                 val capFlags = type and (InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_CAP_WORDS or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
@@ -870,7 +879,7 @@ class NovaService : InputMethodService() {
     /** One key: label or icon, an optional corner hint, and press feedback. */
     /** Key cell height for the chosen keyboard height. */
     private fun rowH() = ROW_H * when (Prefs.height(this)) { 0 -> 0.88f; 2 -> 1.12f; else -> 1f }
-    private fun numberRowOn() = Prefs.numberRow(this)
+    private fun numberRowOn() = Prefs.numberRow(this) || (isPassword() && Prefs.numberRowPasswords(this))
     /** Height of the key area, so panels, emoji and clipboard keep the keyboard the same size. */
     private fun keysHeight() = rowH() * (4f + if (numberRowOn()) 0.8f else 0f)
 
@@ -921,7 +930,7 @@ class NovaService : InputMethodService() {
                         glowOn(bg, fill)
                         pressAnim(v, true)
                         preview?.let { showPreview(v, it()) }
-                        if (alts != null || hold != null) ui.postDelayed(longRun, 350)
+                        if (alts != null || hold != null) ui.postDelayed(longRun, Prefs.holdDelay(this@NovaService).toLong())
                     }
                     MotionEvent.ACTION_MOVE -> {
                         if (longFired) { moveAlts(e.rawX); return@setOnTouchListener true }
@@ -1046,7 +1055,7 @@ class NovaService : InputMethodService() {
     }
 
     private fun showPreview(v: View, label: String) {
-        if (!v.isAttachedToWindow) return
+        if (!v.isAttachedToWindow || !Prefs.keyPopup(this)) return
         val t = theme()
         previewText.text = label
         previewText.setTextColor(t.fg)

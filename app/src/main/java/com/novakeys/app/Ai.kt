@@ -38,6 +38,15 @@ object Prefs {
     fun clipSuggest(c: Context) = p(c).getBoolean("clipSuggest", true)
     /** Offer your newest screenshot (needs the photos permission). */
     fun shots(c: Context) = p(c).getBoolean("shots", false)
+    // Gboard's own settings, with its defaults.
+    fun autoCap(c: Context) = p(c).getBoolean("autoCap", true)
+    fun autoSpace(c: Context) = p(c).getBoolean("autoSpace", true)
+    fun keyPopup(c: Context) = p(c).getBoolean("keyPopup", true)
+    fun noOffensive(c: Context) = p(c).getBoolean("noOffensive", true)
+    fun glideTrail(c: Context) = p(c).getBoolean("glideTrail", true)
+    fun numberRowPasswords(c: Context) = p(c).getBoolean("numberRowPasswords", true)
+    /** How long to hold a key for its accents and number, in milliseconds. */
+    fun holdDelay(c: Context) = p(c).getInt("holdDelay", 350)
     /** Emoji you used, most recent first. */
     fun recentEmoji(c: Context): List<String> = p(c).getString("recentEmoji", "").orEmpty().split('\u0001').filter { it.isNotEmpty() }
     fun useEmoji(c: Context, e: String) {
