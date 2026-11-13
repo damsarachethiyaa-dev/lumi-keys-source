@@ -34,6 +34,11 @@ browser or file manager. Then open **Lumi Keys** and follow **Setup** (turn it o
 - AI tools with your own Gemini, Groq, DeepSeek or Claude key (entered in the app, kept on the phone):
   Reply, Rewrite, Fix mistakes, Translate (including Sinhala ⇄ English), Meaning, Ask AI, Memory
 
+## Website
+
+A 3D landing page lives in `docs/` (plain HTML, CSS and three.js from a CDN, no build step). Open
+`docs/index.html` through any static server, or serve the folder with GitHub Pages.
+
 ## Build
 
 ```
