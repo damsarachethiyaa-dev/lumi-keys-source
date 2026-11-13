@@ -139,10 +139,25 @@
   function labelTexture(text, color, sinhala) {
     var c = document.createElement("canvas"); c.width = c.height = 128;
     var x = c.getContext("2d");
-    x.fillStyle = color; x.textAlign = "center"; x.textBaseline = "middle";
-    var size = text.length > 2 ? 34 : sinhala ? 62 : 70;
-    x.font = (sinhala ? "600 " : "500 ") + size + 'px "' + (sinhala ? "Noto Sans Sinhala" : "Space Grotesk") + '", "Nirmala UI", "Iskoola Pota", sans-serif';
-    x.fillText(text, 64, sinhala ? 62 : 68);
+    x.fillStyle = color; x.strokeStyle = color; x.lineWidth = 8; x.lineJoin = "round"; x.lineCap = "round";
+    x.textAlign = "center"; x.textBaseline = "middle";
+    if (text === "\u21e7") {                       // Shift: an upward arrow
+      x.beginPath(); x.moveTo(64, 26); x.lineTo(100, 66); x.lineTo(80, 66); x.lineTo(80, 100); x.lineTo(48, 100); x.lineTo(48, 66); x.lineTo(28, 66); x.closePath(); x.stroke();
+    } else if (text === "\u232b") {                // Delete: a tag pointing left with a cross
+      x.beginPath(); x.moveTo(20, 64); x.lineTo(46, 34); x.lineTo(108, 34); x.lineTo(108, 94); x.lineTo(46, 94); x.closePath(); x.stroke();
+      x.lineWidth = 7; x.beginPath(); x.moveTo(62, 52); x.lineTo(88, 76); x.moveTo(88, 52); x.lineTo(62, 76); x.stroke();
+    } else if (text === "\u21b5") {                // Enter: down then left
+      x.beginPath(); x.moveTo(96, 36); x.lineTo(96, 70); x.lineTo(34, 70); x.stroke();
+      x.beginPath(); x.moveTo(52, 50); x.lineTo(32, 70); x.lineTo(52, 90); x.stroke();
+    } else if (text === "\u263a") {                // Emoji: a smiling face
+      x.lineWidth = 7; x.beginPath(); x.arc(64, 64, 34, 0, Math.PI * 2); x.stroke();
+      x.beginPath(); x.arc(64, 66, 18, 0.15 * Math.PI, 0.85 * Math.PI); x.stroke();
+      x.beginPath(); x.arc(52, 54, 4.5, 0, Math.PI * 2); x.arc(76, 54, 4.5, 0, Math.PI * 2); x.fill();
+    } else {
+      var size = text.length > 2 ? 34 : sinhala ? 62 : 70;
+      x.font = (sinhala ? "600 " : "500 ") + size + 'px "' + (sinhala ? "Noto Sans Sinhala" : "Space Grotesk") + '", "Nirmala UI", "Iskoola Pota", sans-serif';
+      x.fillText(text, 64, sinhala ? 62 : 68);
+    }
     var t = new T.CanvasTexture(c); t.anisotropy = 4; t.encoding = T.sRGBEncoding;
     return t;
   }
@@ -169,8 +184,8 @@
         var mesh = new T.Mesh(capGeometry(w, 1, H), matKey(k.enter ? 0x91c9c4 : k.fn ? 0x161616 : 0x2e2e2e));
         g.add(mesh);
         var item = { g: g, mesh: mesh, char: k.c, press: 0, phase: Math.random() * 6.28,
-          dir: new T.Vector3((Math.random() - 0.5) * 2, Math.random() * 1.6 + 0.3, (Math.random() - 0.5) * 2),
-          spin: new T.Vector3((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2) };
+          lift: 0.7 + Math.random() * 2.3,
+          tilt: new T.Vector3((Math.random() - 0.5) * 0.7, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.7) };
         if (k.c) {
           var size = k.w > 1.2 ? 0.9 : 0.78;
           var plane = new T.PlaneGeometry(size, size); plane.rotateX(-Math.PI / 2);
@@ -222,8 +237,8 @@
       { x: 0, y: 2.6, rx: 0.98, ry: -0.25, rz: 0.06, s: 0.36, wave: 0.10, type: 0, si: 0, ex: 0 },
       { x: 0, y: 2.7, rx: 1.12, ry: 0.28, rz: -0.05, s: 0.38, wave: 0.02, type: 1, si: 0, ex: 0 },
       { x: 0, y: 2.7, rx: 1.30, ry: -0.12, rz: 0.03, s: 0.39, wave: 0.03, type: 0.6, si: 1, ex: 0 },
-      { x: 0, y: 2.8, rx: 0.85, ry: 0.40, rz: -0.10, s: 0.34, wave: 0.05, type: 0, si: 0, ex: 0.5 },
-      { x: 0, y: 2.8, rx: 0.68, ry: -0.60, rz: 0.12, s: 0.33, wave: 0.05, type: 0, si: 0, ex: 0.9 },
+      { x: 0, y: 2.45, rx: 0.85, ry: 0.40, rz: -0.10, s: 0.34, wave: 0.05, type: 0, si: 0, ex: 0.5 },
+      { x: 0, y: 2.25, rx: 0.68, ry: -0.60, rz: 0.12, s: 0.33, wave: 0.05, type: 0, si: 0, ex: 0.9 },
       { x: 0, y: 3.0, rx: 1.05, ry: 0.0, rz: 0.0, s: 0.34, wave: 0.14, type: 0, si: 0, ex: 0.15 },
       { x: 0, y: 2.6, rx: 0.98, ry: 0.0, rz: 0.0, s: 0.40, wave: 0.16, type: 0, si: 0, ex: 0 }
     ];
@@ -234,8 +249,9 @@
     for (var k in F[i]) o[k] = lerp(F[i][k], F[j][k], t);
     // Fit the window: beside the copy the keyboard takes the middle of its half; on phones, most of the width.
     var half = 16 * Math.tan(17.5 * Math.PI / 180) * camera.aspect;
-    if (wide) { o.x = o.x / 4.3 * half * 0.5; o.s = Math.min(o.s, half * 0.9 / 11.6 * (Math.abs(o.x) < 0.5 ? 1.5 : 1)); }
-    else o.s = Math.min(o.s, half * 2 * 0.9 / 11.6);
+    var span = 11.6 * (1 + o.ex * 0.32);
+    if (wide) { o.x = o.x / 4.3 * half * (0.5 - o.ex * 0.05); o.s = Math.min(o.s, half * (0.9 - o.ex * 0.14) / span * (Math.abs(o.x) < 0.5 ? 1.5 : 1)); }
+    else o.s = Math.min(o.s, half * 2 * 0.9 / span);
     return o;
   }
 
@@ -264,9 +280,11 @@
 
     var bob = reduce ? 0 : Math.sin(t * 0.8) * 0.12;
     board.position.set(cur.x, cur.y + bob, 0);
-    board.rotation.set(cur.rx + mouse.sy * 0.18, cur.ry + mouse.sx * 0.3 + (reduce ? 0 : Math.sin(t * 0.4) * 0.05) + cur.ex * t * 0.12, cur.rz);
+    // A gentle sway that grows while the keys float; it eases back to zero as they land.
+    var sway = reduce ? 0 : Math.sin(t * 0.4) * (0.05 + cur.ex * 0.22);
+    board.rotation.set(cur.rx + mouse.sy * 0.18, cur.ry + mouse.sx * 0.3 + sway, cur.rz);
     board.scale.setScalar(cur.s);
-    board.userData.body.material.opacity = 1; board.userData.body.visible = cur.ex < 0.35;
+    board.userData.body.visible = true;
 
     // Which letter of the word is being typed right now.
     var beat = t * 4.2, len = WORD.length + 3;
@@ -285,11 +303,12 @@
       // The download section sends a bright ripple across the keys.
       var ripple = stageF > 5.4 && !reduce ? Math.max(0, Math.sin(t * 2.4 - key.home.x * 0.5 - key.home.z * 0.3)) : 0;
       var ex = cur.ex;
+      var floaty = ex > 0.01 && !reduce ? Math.sin(t * 1.1 + key.phase) * 0.16 * ex : 0;
       key.g.position.set(
-        key.home.x + key.dir.x * ex * 2.6,
-        key.home.y + wave - key.press * 0.2 + key.dir.y * ex * 1.7 + (ex > 0.01 && !reduce ? Math.sin(t * 1.3 + key.phase) * 0.25 * ex : 0),
-        key.home.z + key.dir.z * ex * 2.2);
-      key.g.rotation.set(key.spin.x * ex * 0.9 + (ex > 0.01 ? Math.sin(t * 0.7 + key.phase) * 0.3 * ex : 0), key.spin.y * ex * 0.9, key.spin.z * ex * 0.9);
+        key.home.x * (1 + ex * 0.32),
+        key.home.y + wave - key.press * 0.2 + key.lift * ex + floaty,
+        key.home.z * (1 + ex * 0.55));
+      key.g.rotation.set(key.tilt.x * ex + floaty * 0.5, key.tilt.y * ex, key.tilt.z * ex);
       var s = 1 - key.press * 0.07; key.g.scale.set(s, 1, s);
       key.mesh.material.emissiveIntensity = key.press * 0.9 + ripple * 0.35 * smooth(stageF - 5.4);
       if (key.si) { key.si.material.opacity = cur.si; key.label.material.opacity = 1 - cur.si; }
