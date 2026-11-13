@@ -170,3 +170,49 @@ footer a { color: var(--dim); text-decoration: underline; text-underline-offset:
   .track, .glow, .grad, .btn.xl, .spark, .card.img::after { animation: none; }
   .phone .chip { transform: none; opacity: 1; animation: none !important; }
 }
+
+/* ---------- scroll-driven pieces ---------- */
+/* headline words rise out of a mask as the section scrolls in */
+.wd-wrap { display: inline-block; overflow: hidden; vertical-align: bottom; padding-bottom: .12em; margin-bottom: -.12em; }
+.wd { display: inline-block; will-change: transform; transform-origin: 0 100%; }
+.copy { will-change: transform, opacity; }
+
+/* big section numbers drifting behind the copy */
+.bignum { position: absolute; top: 50%; font-size: clamp(180px, 34vw, 520px); font-weight: 700; letter-spacing: -.06em; line-height: 1; margin-top: -.5em; color: transparent; -webkit-text-stroke: 1.5px #ffffff12; pointer-events: none; user-select: none; will-change: transform; z-index: -1; }
+.bignum.g-left { left: 4vw; } .bignum.g-right { right: 4vw; }
+
+/* section dots */
+#dots { position: fixed; right: 18px; top: 50%; transform: translateY(-50%); z-index: 25; display: grid; gap: 12px; }
+#dots button { width: 10px; height: 10px; border-radius: 50%; border: 0; padding: 0; background: #ffffff33; cursor: pointer; transition: transform .35s cubic-bezier(.2,1.6,.4,1), background .3s; }
+#dots button:hover { background: #ffffff88; }
+#dots button.on { background: var(--teal); transform: scale(1.7); box-shadow: 0 0 14px #91c9c488; }
+
+/* pinned horizontal gallery */
+.panel.hscroll { display: block; height: 340vh; padding: 0; }
+.pin { position: sticky; top: 0; height: 100vh; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 7vh; }
+.hhead { padding: 0 clamp(16px, 6vw, 96px); margin-bottom: 4vh; }
+.hhead h2 { margin-bottom: 0; }
+.htrack { display: flex; gap: 22px; padding: 0 clamp(16px, 6vw, 96px); width: max-content; will-change: transform; }
+.hcard { width: min(340px, 78vw); flex: none; background: #0d0d0de6; border: 1px solid var(--line); border-radius: 26px; padding: 26px 26px 30px; backdrop-filter: blur(8px); position: relative; overflow: hidden; transition: border-color .3s; will-change: transform; }
+.hcard::before { content: ""; position: absolute; inset: 0; background: radial-gradient(120% 90% at 0% 0%, #91c9c41f, transparent 55%); opacity: 0; transition: opacity .4s; }
+.hcard.hot { border-color: var(--teal); } .hcard.hot::before { opacity: 1; }
+.hn { font-size: 14px; color: var(--teal); letter-spacing: .14em; }
+.hcard h3 { font-size: 26px; letter-spacing: -.02em; margin: 34px 0 10px; font-weight: 600; }
+.hcard p { color: var(--dim); font-size: 15.5px; }
+.hbar { margin: 4vh clamp(16px, 6vw, 96px) 0; height: 3px; background: #1c1c1c; border-radius: 3px; overflow: hidden; }
+.hbar i { display: block; height: 100%; width: 100%; transform-origin: 0 50%; transform: scaleX(0); background: linear-gradient(90deg, var(--purple), var(--teal)); }
+
+/* the feature strip is moved by scrolling now */
+.track { animation: none; will-change: transform; }
+
+@media (max-width: 860px) {
+  #dots { right: 8px; gap: 9px; } #dots button { width: 7px; height: 7px; }
+  .bignum { font-size: 56vw; opacity: .7; }
+  .panel.hscroll { padding: 0; height: 300vh; }
+  .pin { padding-bottom: 5vh; }
+  .hcard h3 { margin-top: 22px; font-size: 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel.hscroll { height: auto; } .pin { position: static; height: auto; padding: 110px 0 60px; }
+  .htrack { width: auto; flex-wrap: wrap; } .hbar { display: none; }
+}
