@@ -36,8 +36,8 @@ browser or file manager. Then open **Lumi Keys** and follow **Setup** (turn it o
 
 ## Website
 
-A 3D landing page lives in `docs/` (plain HTML, CSS and three.js from a CDN, no build step). Open
-`docs/index.html` through any static server, or serve the folder with GitHub Pages.
+Live at **https://damsarachethiyaa-dev.github.io/lumi-keys/**. The 3D landing page lives in `docs/` (plain HTML, CSS and three.js from a CDN, no build step). Open
+`docs/index.html` through any static server. GitHub Pages serves the folder from the `main` branch.
 
 ## Build
 
