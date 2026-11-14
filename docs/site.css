@@ -189,7 +189,7 @@ footer a { color: var(--dim); text-decoration: underline; text-underline-offset:
 
 /* pinned horizontal gallery */
 .panel.hscroll { display: block; height: 340vh; padding: 0; }
-.pin { position: sticky; top: 0; height: 100vh; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 7vh; }
+.hpin { position: sticky; top: 0; height: 100vh; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 7vh; }
 .hhead { padding: 0 clamp(16px, 6vw, 96px); margin-bottom: 4vh; }
 .hhead h2 { margin-bottom: 0; }
 .htrack { display: flex; gap: 22px; padding: 0 clamp(16px, 6vw, 96px); width: max-content; will-change: transform; }
@@ -209,10 +209,10 @@ footer a { color: var(--dim); text-decoration: underline; text-underline-offset:
   #dots { right: 8px; gap: 9px; } #dots button { width: 7px; height: 7px; }
   .bignum { font-size: 56vw; opacity: .7; }
   .panel.hscroll { padding: 0; height: 300vh; }
-  .pin { padding-bottom: 5vh; }
+  .hpin { padding-bottom: 5vh; }
   .hcard h3 { margin-top: 22px; font-size: 22px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .panel.hscroll { height: auto; } .pin { position: static; height: auto; padding: 110px 0 60px; }
+  .panel.hscroll { height: auto; } .hpin { position: static; height: auto; padding: 110px 0 60px; }
   .htrack { width: auto; flex-wrap: wrap; } .hbar { display: none; }
 }
